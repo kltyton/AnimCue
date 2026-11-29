@@ -31,7 +31,7 @@
 | **26.2** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **26.1.2** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **1.21.1** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
-| **1.20.1** | 支持 | — | 支持 | 原版模型通道 / 弯曲适配（可选） |
+| **1.20.1** | 支持 | — | 支持 | PlayerAnimator + bendy-lib + PAL More Rotation（可选） |
 
 ---
 
@@ -43,6 +43,7 @@
 - **对位、路径检查与控制权托管**：支持无过渡直对位、对位容差回调、路径可达性检查、世界坐标脱手（`SceneHandle#useWorldCoordinates`）、载体跟随以及引用计数式的 AI / 移动 / 攻击 / 交互控制权锁（`AnimationControls`）。
 - **独立镜头轨道与模式**：支持与 `participants` 同级的 `camera` 轨道，提供 `AUTO`、`VANILLA`、`FOLLOW`、`LOCKED` 四种镜头模式。
 - **时间轴、声音与粒子关键帧**：除主动画 `timeline` 指令事件外，还支持主体与参与者轨道上的 `sound_effects` 与 `particle_effects` 关键帧（支持自定义回调拦截与自动播放）。
+- **零硬依赖多系统渲染兼容**：自动适配原版实体与皮肤外层、GeckoLib 4/5、SimpleBedrockModel（`SBM` v1 & v2 骨骼与 `2.6.0+` 客户端粒子）、Kltyton Bedrock Runtime（`KBR` 渲染器与粒子）、`PAL`（`1.21.1`–`26.2`）以及 `1.20.1` 的 `PlayerAnimator + bendy-lib + PAL More Rotation`。
 - **生态兼容**：原生适配 GeckoLib 4 与 5（`GeckoSubjects`）、PAL 与 PAL More Rotation、KBR 渲染器及原版模型渲染。
 
 ---
@@ -141,7 +142,7 @@ dependencies {
 
 ## 示例工程
 
-仓库根目录的 [`examples/`](examples/README.md) 提供了独立的美术示例工程（`.bbmodel`）与导出的 `.animation.json`（不打包进库本体的发行 `.jar`）。使用说明请参阅 [示例工程与动画参考](docs/wiki/zh/示例工程与动画参考.md)。
+仓库根目录的 [`examples/`](examples/README.md) 提供了独立的美术示例工程（`.bbmodel`）与导出的 `.animation.json`（不打包进库本体的发行 `.jar`）。使用说明请参阅 [示例工程与动画参考](docs/wiki/zh/示例工程与动画参考.md)；Blockbench 场景编辑请前往独立插件仓库 **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)**。
 
 ---
 

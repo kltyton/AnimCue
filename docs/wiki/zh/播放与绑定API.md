@@ -121,7 +121,9 @@ SceneEffects.spawnParticle(level, sourceEntity, position, "mymod:custom_kbr_fx",
 
 未注册/非法 ID 以及无法直接作为 `ParticleOptions` 实例化的参数化粒子会安全返回 `false` 而不抛异常；当 `keyframe.playback()` 为 `null` 时，`playSound(level, keyframe)` 会跳过实体绑定查找并使用 `SoundSource.NEUTRAL` 在 `keyframe.position()` 处播放。
 
-当运行环境同时安装了 **Kltyton Bedrock Runtime**（`kltyton_bedrock_runtime`，兼容 Lite 与完整版）时，`SceneEffects.spawnParticle`（以及参与者轨与非原生 `nativePlayback = false` 主轨的默认粒子关键帧路径）在原版 `PARTICLE_TYPE` 未命中时会自动软兼容回退至 KBR `particle_definitions/*.json` 的暴雪 Billboard 与 3D 模型粒子，并自动传入可选的 `script` MoLang 初始化表达式；未安装 KBR 时零依赖、零报错，未知或仅 KBR 可用的粒子 ID 仍安全返回 `false`。
+当运行环境同时安装了 **Kltyton Bedrock Runtime**（`kltyton_bedrock_runtime`，兼容 Lite 与完整版）时，`SceneEffects.spawnParticle`（以及参与者轨与非原生 `nativePlayback = false` 主轨的默认粒子关键帧路径）在原版 `PARTICLE_TYPE` 未命中时会自动软兼容回退至 KBR `particle_definitions/*.json` 的暴雪 Billboard 与 3D 模型粒子，并自动传入可选的 `script` MoLang 初始化表达式；若客户端共装 **SimpleBedrockModel `2.6.0+`** 且原版与 KBR 均未命中，还会进一步安全回退到 SBM 的客户端本地粒子发射器（`ParticleDefinitionLoader` / `WorldEmitterManager`）；未安装 KBR/SBM 时零依赖、零报错，未知或参数化粒子 ID 仍安全返回 `false`。
+
+若下游自定义渲染管线（例如延迟提交队列）使用 **SimpleBedrockModel（`v1` / `v2`）**，可直接调用类加载安全入口 `SbmScenes.available()` 与 `SbmScenes.apply(ClientActor, Object)` 一步完成骨骼叠加与绘制后还原。
 
 ### `AlignmentResult`
 

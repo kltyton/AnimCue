@@ -2,6 +2,7 @@ package com.kltyton.interactiveanimation.mixin.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.kltyton.interactiveanimation.client.render.LegacyActorRenderer;
+import com.kltyton.interactiveanimation.client.render.LegacyPlayerBends;
 import com.kltyton.interactiveanimation.client.render.ModelBones;
 import com.kltyton.interactiveanimation.client.render.PlayerPoseOwnership;
 import com.kltyton.interactiveanimation.client.render.PlayerSkinLayers;
@@ -55,9 +56,16 @@ abstract class LegacyLivingRendererMixin {
     private void interactiveAnimation$applyBones(LivingEntity entity, float yaw, float partialTick, PoseStack poses,
                                                 MultiBufferSource buffers, int light, CallbackInfo callback) {
         var actor = LegacyActorRenderer.current();
-        if (actor == null || actor.visual() != entity || PlayerPoseOwnership.nativeLayer(entity)) return;
+        if (actor == null || actor.visual() != entity) return;
+        if (PlayerPoseOwnership.nativeLayer(entity)) {
+            if (model instanceof PlayerModel<?> player) LegacyPlayerBends.apply(actor, player, true);
+            return;
+        }
         LegacyActorRenderer.restoreAfterDraw(ModelBones.apply(actor, this::interactiveAnimation$bone));
-        if (model instanceof PlayerModel<?> player) PlayerSkinLayers.follow(actor, player);
+        if (model instanceof PlayerModel<?> player) {
+            PlayerSkinLayers.follow(actor, player);
+            LegacyPlayerBends.apply(actor, player, false);
+        }
     }
 
     @Unique

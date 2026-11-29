@@ -59,12 +59,13 @@ The factory must return an `Entity`, `ItemStack`, or `BlockState` instance that 
 
 - **Player Bone Names**: Standard humanoid bones (`head`, `body` / `torso`, `left_arm`, `right_arm`, `left_leg`, `right_leg`) are synchronized across both inner geometry and second-layer player skin overlays (`hat`, `jacket`, `left_sleeve`, `right_sleeve`, `left_pants`, `right_pants`).
 - **PAL & PAL More Rotation (`1.21.1`, `26.1.2`, `26.2`)**: When Player Animation Library is installed, player poses are applied through PAL's animation layer (`PalSceneLayer` / `PalScenePose`). When PAL More Rotation is also installed, multi-axis `bend` curves on `body` / limbs are forwarded automatically via `PalMoreBends`.
-- **1.20.1 Legacy Path**: Applies poses through vanilla player model channels, allowing downstream mods to bridge bend tracks through playerAnimator / bendy-lib when present.
+- **PlayerAnimator & bendy-lib (`1.20.1`)**: When PlayerAnimator (`player-animator` / `playeranimator`) is installed on `1.20.1`, AnimCue automatically registers `PlayerAnimatorSceneLayer` (`POSITION`, `ROTATION`, and `BEND`) and preserves AnimCue `scale` tracks; when `bendy-lib` (alone or with `playeranimationlibrarymorerotation`) is present, AnimCue automatically applies single-axis or full 3-axis `bend` deformations to limbs and second-layer player skin overlays cleanly after draw. Without PlayerAnimator installed, poses continue falling back cleanly through vanilla `PlayerModel` channels.
 
 ---
 
-## GeckoLib & KBR Render Integration
+## GeckoLib, KBR, SimpleBedrockModel (SBM) & Custom Model Rendering
 
 - **GeckoLib 4 (`1.20.1`, `1.21.1`) & GeckoLib 5 (`26.1.2`, `26.2`)**: Participant bone channels are applied after GeckoLib's native controller sampling, preserving native idle/walk/wheel/turret animations on untouched bones.
+- **SimpleBedrockModel (SBM v1 & v2, all targets)**: Zero-hard-dependency `@Pseudo` mixins automatically compose matching AnimCue bone tracks (`position`, `rotation`, `scale`) onto SBM v1 legacy (`1.4.0`), SBM v1 common (`2.0.0–2.6.x`), and SBM v2 (`BakedModelInstance` / `TreeModelInstance`) models inside `renderToBuffer` and restore the original bone transforms right after drawing. Renderers using deferred queues (such as `26.x` `SubmitNodeCollector.submitCustomGeometry`) can also invoke `SbmScenes.apply(actor, model)` directly.
 - **KBR Renderers (`26.x`)**: When KBR addon entity renderers are present, AnimCue applies interactive bone channels after native pose composition on both the main body and extra geometry passes.
-- **Custom Model Hooks (`LegacyActorRenderer`)**: On `1.20.1` and `1.21.1`, custom entity renderers can read `LegacyActorRenderer.current()` and register post-draw cleanup callbacks via `LegacyActorRenderer.restoreAfterDraw(Runnable)` to animate non-GeckoLib rigs (such as SimpleBedrockModel vehicles).
+- **Custom Model Hooks (`LegacyActorRenderer` / `ActiveActorRenderContext`)**: Downstream custom renderers can also read `LegacyActorRenderer.current()` / `ActiveActorRenderContext.current()` and register post-draw cleanup callbacks via `restoreAfterDraw(Runnable)`.

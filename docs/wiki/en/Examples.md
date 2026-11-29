@@ -42,7 +42,7 @@ Demonstrates:
 
 ### Editing in Blockbench
 
-1. Install **AnimCue Studio** (`tools/blockbench/dist/animcue_studio.js` or from the Blockbench Plugin Store) in Blockbench `5.0.0+`.
+1. Install **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** (from the standalone plugin repository or the Blockbench Plugin Store) in Blockbench `5.0.0+`.
 2. Open either `.bbmodel` file directly to inspect the Outliner participant tags, camera rig, bone tracks, and Effects (`timeline` / `sound` / `particle`) track.
 3. Export via the **AnimCue** sidebar Export button or **File → Export → AnimCue Animation...**.
 

@@ -3,6 +3,7 @@ package com.kltyton.interactiveanimation.mixin.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.kltyton.interactiveanimation.client.playback.ClientActor;
 import com.kltyton.interactiveanimation.client.playback.ClientScenes;
+import com.kltyton.interactiveanimation.client.render.ActiveActorRenderContext;
 import com.kltyton.interactiveanimation.client.render.RootPose;
 import com.kltyton.interactiveanimation.client.render.SceneRenderState;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -39,6 +40,7 @@ abstract class ActorRenderDispatcherMixin {
         var rendered = (SceneRenderState) state;
         var actor = rendered.interactiveAnimation$actor();
         if (actor == null) return;
+        ActiveActorRenderContext.push(actor);
         poses.pushPose();
         RootPose.orient(poses, actor, rendered.interactiveAnimation$nativeYaw());
     }
@@ -47,6 +49,9 @@ abstract class ActorRenderDispatcherMixin {
             target = "Lnet/minecraft/client/renderer/entity/EntityRenderer;submit(Lnet/minecraft/client/renderer/entity/state/EntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"))
     private void interactiveAnimation$unorient(EntityRenderState state, CameraRenderState camera, double x, double y,
                                                double z, PoseStack poses, SubmitNodeCollector output, CallbackInfo callback) {
-        if (((SceneRenderState) state).interactiveAnimation$actor() != null) poses.popPose();
+        if (((SceneRenderState) state).interactiveAnimation$actor() != null) {
+            ActiveActorRenderContext.pop();
+            poses.popPose();
+        }
     }
 }

@@ -31,7 +31,7 @@ Author multi-participant scenes on a shared timeline (including root displacemen
 | **26.2** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **26.1.2** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **1.21.1** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
-| **1.20.1** | Yes | — | Yes | Native / Bendy adapters (optional) |
+| **1.20.1** | Yes | — | Yes | PlayerAnimator + bendy-lib + PAL More Rotation (optional) |
 
 ---
 
@@ -43,6 +43,7 @@ Author multi-participant scenes on a shared timeline (including root displacemen
 - **Alignment, Path Checks & Controls**: Configure snap/transition alignment tolerances, optional approach path checks, world-coordinate handoff (`SceneHandle#useWorldCoordinates`), carrier following, and reference-counted AI/movement/attack/interaction leases (`AnimationControls`).
 - **Camera Tracks & Modes**: Optional per-scene `camera` track plus `AUTO`, `VANILLA`, `FOLLOW`, and `LOCKED` camera modes.
 - **Timeline, Sound & Particle Keyframes**: Fire server/client callbacks or auto-play registered `sound_effects` and `particle_effects` keyframes on both primary and participant tracks alongside `timeline` command markers.
+- **Broad Zero-Hard-Dependency Render Compatibility**: Works natively with vanilla models, GeckoLib 4/5, SimpleBedrockModel (`SBM` v1 & v2 + `2.6.0+` client particles), Kltyton Bedrock Runtime (`KBR` addon entities & particles), `PAL` (`1.21.1`–`26.2`), and `PlayerAnimator + bendy-lib + PAL More Rotation` (`1.20.1`).
 - **Ecosystem Integration**: Hooks cleanly into GeckoLib 4 & 5 (`GeckoSubjects`), PAL & PAL More Rotation, KBR renderers, and vanilla Minecraft models.
 
 ---
@@ -141,7 +142,7 @@ dependencies {
 
 ## Examples
 
-Standalone Blockbench scene projects (`.bbmodel`) and exported `.animation.json` files live under [`examples/`](examples/README.md) (excluded from library JAR builds). See the [Examples Wiki](docs/wiki/en/Examples.md) for a walkthrough of `duel_clash` and `door_interaction`.
+Standalone Blockbench scene projects (`.bbmodel`) and exported `.animation.json` files live under [`examples/`](examples/README.md) (excluded from library JAR builds). See the [Examples Wiki](docs/wiki/en/Examples.md) for a walkthrough of `duel_clash` and `door_interaction`, and use **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** (standalone Blockbench plugin repository) to author or edit scenes.
 
 ---
 

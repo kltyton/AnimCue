@@ -73,12 +73,27 @@ tasks.named('sourcesJar', Jar) {
 }
 def commonPath = path
 def commonSourceSets = sourceSets
+def sbmStubCommon = new File(templeRoot, 'gradle/compile-stubs/sbm/java')
+def sbmStubParticle = new File(templeRoot, minecraft.startsWith('26.')
+        ? 'gradle/compile-stubs/sbm-particle-modern/java'
+        : 'gradle/compile-stubs/sbm-particle-legacy/java')
+def sbmStubDest = layout.buildDirectory.dir('compile-stubs/sbm')
+def compileSbmStubs = tasks.register('compileSbmStubs', JavaCompile) {
+    source sbmStubCommon, sbmStubParticle
+    destinationDirectory.set(sbmStubDest)
+    options.encoding = 'UTF-8'
+    options.release = rootProject.property('java_version') as int
+}
 rootProject.afterEvaluate {
     def sdk = rootProject.configurations.compileClasspath.copyRecursive { dependency ->
         !(dependency instanceof ProjectDependency && dependency.path == commonPath)
     }
-    commonSourceSets.main.compileClasspath += sdk
-    commonSourceSets.test.compileClasspath += sdk
+    compileSbmStubs.configure {
+        classpath = sdk + configurations.compileClasspath
+    }
+    def sbmStubFiles = files(sbmStubDest) { builtBy compileSbmStubs }
+    commonSourceSets.main.compileClasspath += sdk + sbmStubFiles
+    commonSourceSets.test.compileClasspath += sdk + sbmStubFiles
 }
 ext.templeResourceDirectories = resourceDirectories
 ext.templeSourceDirectories = javaDirectories + [constants]

@@ -34,9 +34,10 @@ AnimCue/
 │   ├── fabric-26.2/
 │   └── neoforge-26.2/
 ├── examples/           # Standalone Blockbench (.bbmodel) & animation examples (never packaged into JARs)
-├── docs/wiki/          # Bilingual developer Wiki (EN & ZH)
-└── tools/blockbench/   # Blockbench authoring workspace reference
+└── docs/wiki/          # Bilingual developer Wiki (EN & ZH)
 ```
+
+> **Blockbench Plugin Repository**: The authoring plugin **AnimCue Studio** is maintained exclusively in its standalone repository at [kltyton/AnimCue-Studio](https://github.com/kltyton/AnimCue-Studio).
 
 ---
 

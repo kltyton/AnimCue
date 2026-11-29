@@ -25,6 +25,7 @@ public final class LegacyActorRenderer {
 
     public static void restoreAfterDraw(Runnable restorePose) {
         if (restore != null) restore.add(restorePose);
+        else ActiveActorRenderContext.restoreAfterDraw(restorePose);
     }
 
     public static void render(ClientActor value, Vec3 camera, float partialTick, PoseStack poses, MultiBufferSource buffers) {
@@ -34,6 +35,7 @@ public final class LegacyActorRenderer {
         ClientActor previous = actor;
         var previousRestore = restore;
         restore = new java.util.ArrayList<>();
+        ActiveActorRenderContext.push(value);
         try {
             actor = value;
             poses.translate(offset.x, offset.y, offset.z);
@@ -59,10 +61,14 @@ public final class LegacyActorRenderer {
                 }
             }
         } finally {
-            for (int i = restore.size() - 1; i >= 0; i--) restore.get(i).run();
-            restore = previousRestore;
-            actor = previous;
-            poses.popPose();
+            try {
+                ActiveActorRenderContext.pop();
+            } finally {
+                for (int i = restore.size() - 1; i >= 0; i--) restore.get(i).run();
+                restore = previousRestore;
+                actor = previous;
+                poses.popPose();
+            }
         }
     }
 }

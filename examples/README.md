@@ -16,7 +16,7 @@ This directory contains **standalone developer reference projects** (Blockbench 
 ## How to Use in Your Own Mod
 
 1. **Inspect or Edit in Blockbench (`5.0.0+`)**:
-   - Install [`tools/blockbench/dist/animcue_studio.js`](../tools/blockbench/dist/animcue_studio.js) (or install **AnimCue Studio** from the Blockbench Plugin Store).
+   - Install **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** (from its standalone repository releases or the Blockbench Plugin Store).
    - Open `duel_clash/duel_clash.bbmodel` or `door_interaction/door_interaction.bbmodel` directly in Blockbench.
 2. **Copy into Your Mod Assets**:
    - Place the `.animation.json` file in your own mod's `src/main/resources/assets/<your_mod_id>/animations/` directory.

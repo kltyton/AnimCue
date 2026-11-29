@@ -121,7 +121,9 @@ SceneEffects.spawnParticle(level, sourceEntity, position, "mymod:custom_kbr_fx",
 
 Unknown/invalid IDs and parameterized particles (not implementing `ParticleOptions`) safely return `false` without throwing; when `keyframe.playback()` is `null`, `playSound(level, keyframe)` skips entity binding lookup and plays at `keyframe.position()` using `SoundSource.NEUTRAL`.
 
-When **Kltyton Bedrock Runtime** (`kltyton_bedrock_runtime`, Lite or full) is installed alongside AnimCue, `SceneEffects.spawnParticle` (and the default particle keyframe path on participant tracks and non-native `nativePlayback = false` primary tracks) automatically falls back to KBR's `particle_definitions/*.json` billboard and 3D model particles when the particle ID is not a registered vanilla/mod `ParticleType`, passing the optional `script` MoLang initialization expression cleanly. Without KBR installed, vanilla particles still work identically and KBR-only IDs safely return `false`.
+When **Kltyton Bedrock Runtime** (`kltyton_bedrock_runtime`, Lite or full) is installed alongside AnimCue, `SceneEffects.spawnParticle` (and the default particle keyframe path on participant tracks and non-native `nativePlayback = false` primary tracks) automatically falls back to KBR's `particle_definitions/*.json` billboard and 3D model particles when the particle ID is not a registered vanilla/mod `ParticleType`, passing the optional `script` MoLang initialization expression cleanly. On clients with **SimpleBedrockModel `2.6.0+`** installed (when neither vanilla `ParticleType` nor KBR handles the particle), `SceneEffects.spawnParticle` also falls back to SBM's client-local `ParticleDefinitionLoader` / `WorldEmitterManager`. Without KBR/SBM installed, vanilla particles still work identically and unknown/parameterized IDs safely return `false`.
+
+For downstream renderers using **SimpleBedrockModel** (`v1` / `v2`) on deferred draw queues, `SbmScenes.available()` and `SbmScenes.apply(ClientActor, Object)` provide a classloading-safe one-line compose/restore helper.
 
 ### `AlignmentResult`
 

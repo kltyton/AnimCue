@@ -1,6 +1,7 @@
 package com.kltyton.interactiveanimation.api;
 
 import com.kltyton.interactiveanimation.scene.playback.KbrParticleCompat;
+import com.kltyton.interactiveanimation.scene.playback.SbmParticleCompat;
 import com.kltyton.interactiveanimation.scene.playback.SceneEffectRegistry;
 import java.util.Objects;
 import net.minecraft.core.particles.ParticleOptions;
@@ -98,6 +99,7 @@ public final class SceneEffects {
             }
             return false;
         }
-        return KbrParticleCompat.spawn(level, sourceEntity, position, effect, script);
+        return KbrParticleCompat.spawn(level, sourceEntity, position, effect, script)
+                || SbmParticleCompat.spawn(level, position, effect);
     }
 }

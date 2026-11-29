@@ -7,7 +7,11 @@
   "client": [
     "LegacyLivingRendererMixin",
     "SceneWorldRendererMixin",
-    "LegacyGeckoActorMixin"
+    "LegacyGeckoActorMixin",
+    "SbmV1LegacyModelMixin",
+    "SbmV1CommonModelMixin",
+    "SbmV2BakedModelMixin",
+    "SbmV2TreeModelMixin"
   ],
   "injectors": {
     "defaultRequire": 1

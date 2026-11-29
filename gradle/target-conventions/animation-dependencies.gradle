@@ -12,6 +12,13 @@ repositories {
     maven { url = uri('https://api.modrinth.com/maven') }
     maven { url = uri('https://maven.fabricmc.net/') }
     maven {
+        url = uri('https://maven.kosmx.dev/')
+        content {
+            includeGroup('dev.kosmx.player-anim')
+            includeGroup('io.github.kosmx.bendy-lib')
+        }
+    }
+    maven {
         url = uri('https://maven.sighs.cc/repository/maven-public/')
         content {
             includeModule 'com.kltyton', "kltyton_bedrock_runtime-common-${minecraft_version}"
@@ -39,6 +46,9 @@ dependencies {
     if (minecraft_version == '1.20.1') {
         compileOnly 'com.eliotlash.mclib:mclib:20'
         runtimeOnly 'com.eliotlash.mclib:mclib:20'
+        add(compileScope, "dev.kosmx.player-anim:player-animation-lib-${loader}:1.0.2-rc1+1.20") { transitive = false }
+        add(compileScope, "io.github.kosmx.bendy-lib:bendy-lib-${loader}:4.0.0") { transitive = false }
+        add(compileScope, "maven.modrinth:playeranimationlibrarymorerotation:1.2.1+mc1.20.1-${loader}") { transitive = false }
     }
     if (compatibilityRun && loader == 'fabric') {
         add(runScope, "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}")

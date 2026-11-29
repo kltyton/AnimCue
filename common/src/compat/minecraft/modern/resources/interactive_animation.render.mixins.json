@@ -10,7 +10,11 @@
     "SceneWorldRendererMixin",
     "SceneModelFeatureMixin",
     "GeckoActorMixin",
-    "KbrAddonActorMixin"
+    "KbrAddonActorMixin",
+    "SbmV1LegacyModelMixin",
+    "SbmV1CommonModelMixin",
+    "SbmV2BakedModelMixin",
+    "SbmV2TreeModelMixin"
   ],
   "injectors": {
     "defaultRequire": 1

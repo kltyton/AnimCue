@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.platform.fabric;
 
+import com.kltyton.interactiveanimation.client.compat.playeranim.LegacyPlayerCompat;
 import com.kltyton.interactiveanimation.client.playback.ClientScenes;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -14,6 +15,7 @@ import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 public final class InteractiveAnimationFabricClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        LegacyPlayerCompat.initialize();
         ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener() {
             @Override
             public ResourceLocation getFabricId() {
