@@ -1,6 +1,7 @@
 package com.kltyton.interactiveanimation.scene.asset;
 
 import com.google.gson.JsonObject;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import net.minecraft.world.phys.Vec3;
 
 public record BoneTrack(AnimationCurve position, AnimationCurve rotation, AnimationCurve scale, AnimationCurve bend, int channels) {
@@ -22,12 +23,20 @@ public record BoneTrack(AnimationCurve position, AnimationCurve rotation, Animat
     public boolean hasScale() { return (channels & 4) != 0; }
     public boolean hasBend() { return (channels & 8) != 0; }
 
+    public boolean isDynamic() {
+        return position.isDynamic() || rotation.isDynamic() || scale.isDynamic() || bend.isDynamic();
+    }
+
     public double endTime() {
         return Math.max(Math.max(position.endTime(), rotation.endTime()), Math.max(scale.endTime(), bend.endTime()));
     }
 
     public Pose sample(double seconds) {
         return new Pose(position.sample(seconds), rotation.sample(seconds), scale.sample(seconds));
+    }
+
+    public Pose sample(double seconds, MolangContext context) {
+        return new Pose(position.sample(seconds, context), rotation.sample(seconds, context), scale.sample(seconds, context));
     }
 
     public record Pose(Vec3 position, Vec3 rotation, Vec3 scale) {

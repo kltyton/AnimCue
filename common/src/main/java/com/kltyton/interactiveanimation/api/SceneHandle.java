@@ -67,4 +67,12 @@ public interface SceneHandle {
     default String currentStateName() {
         return null;
     }
+
+    /** Writes a MoLang {@code v.*} / {@code variable.*} value into this running scene's variable store. */
+    default void setVariable(String name, double value) {}
+
+    /** Reads a MoLang {@code v.*} / {@code variable.*} value from this running scene's variable store. */
+    default double getVariable(String name) {
+        return 0.0;
+    }
 }

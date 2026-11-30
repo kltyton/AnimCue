@@ -461,12 +461,10 @@ public final class SceneReader {
                                       ArrayList<SceneDefinition.SoundKeyframe> sounds,
                                       ArrayList<SceneDefinition.ParticleKeyframe> particles) {
         double max = readEffectSection(optionalObject(source, "sound_effects"), "sound_effects", (seconds, item) -> {
-            var parsed = parseEffect(item, "sound_effects", seconds);
-            sounds.add(new SceneDefinition.SoundKeyframe(seconds, role, parsed[0], parsed[1]));
+            sounds.add(parseSoundEffect(item, role, seconds));
         });
         return Math.max(max, readEffectSection(optionalObject(source, "particle_effects"), "particle_effects", (seconds, item) -> {
-            var parsed = parseEffect(item, "particle_effects", seconds);
-            particles.add(new SceneDefinition.ParticleKeyframe(seconds, role, parsed[0], parsed[1], parsed[2]));
+            particles.add(parseParticleEffect(item, role, seconds));
         }));
     }
 
@@ -496,21 +494,66 @@ public final class SceneReader {
         return max;
     }
 
-    private static String[] parseEffect(JsonElement item, String section, double seconds) {
+    private static SceneDefinition.SoundKeyframe parseSoundEffect(JsonElement item, String role, double seconds) {
         if (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
             String effect = item.getAsString();
-            if (effect.isBlank()) throw new IllegalArgumentException("Expected a nonempty effect in " + section + " at " + seconds);
-            return new String[]{effect, "", ""};
+            if (effect.isBlank()) throw new IllegalArgumentException("Expected a nonempty effect in sound_effects at " + seconds);
+            return new SceneDefinition.SoundKeyframe(seconds, role, effect, "");
         }
         if (!item.isJsonObject()) {
-            throw new IllegalArgumentException("Expected string or object in " + section + " at " + seconds);
+            throw new IllegalArgumentException("Expected string or object in sound_effects at " + seconds);
         }
         JsonObject object = item.getAsJsonObject();
         String effect = string(object, "effect");
         String locator = optionalString(object, "locator");
         String script = optionalString(object, "pre_effect_script");
         if (script.isEmpty()) script = optionalString(object, "script");
-        return new String[]{effect, locator, script};
+        var volume = optionalMolang(object, "volume", com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE);
+        var pitch = optionalMolang(object, "pitch", com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE);
+        var condition = optionalMolang(object, "condition", null);
+        return new SceneDefinition.SoundKeyframe(seconds, role, effect, locator, volume, pitch, condition, script);
+    }
+
+    private static SceneDefinition.ParticleKeyframe parseParticleEffect(JsonElement item, String role, double seconds) {
+        if (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+            String effect = item.getAsString();
+            if (effect.isBlank()) throw new IllegalArgumentException("Expected a nonempty effect in particle_effects at " + seconds);
+            return new SceneDefinition.ParticleKeyframe(seconds, role, effect, "", "");
+        }
+        if (!item.isJsonObject()) {
+            throw new IllegalArgumentException("Expected string or object in particle_effects at " + seconds);
+        }
+        JsonObject object = item.getAsJsonObject();
+        String effect = string(object, "effect");
+        String locator = optionalString(object, "locator");
+        String script = optionalString(object, "pre_effect_script");
+        if (script.isEmpty()) script = optionalString(object, "script");
+        var count = optionalMolang(object, "count", com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE);
+        var speed = optionalMolang(object, "speed", com.kltyton.interactiveanimation.scene.molang.MolangExpression.ZERO);
+        AnimationCurve offset = object.has("offset") && !object.get("offset").isJsonNull()
+                ? AnimationCurve.read(object.get("offset"), Vec3.ZERO) : null;
+        var condition = optionalMolang(object, "condition", null);
+        return new SceneDefinition.ParticleKeyframe(seconds, role, effect, locator, script, count, speed, offset, condition);
+    }
+
+    private static com.kltyton.interactiveanimation.scene.molang.MolangExpression optionalMolang(
+            JsonObject object, String name, com.kltyton.interactiveanimation.scene.molang.MolangExpression fallback) {
+        JsonElement field = object.get(name);
+        if (field == null || field.isJsonNull()) return fallback;
+        if (!field.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Expected number or MoLang string for " + name);
+        }
+        var prim = field.getAsJsonPrimitive();
+        if (prim.isNumber()) {
+            return com.kltyton.interactiveanimation.scene.molang.MolangExpression.constant(prim.getAsDouble());
+        }
+        if (prim.isString()) {
+            String raw = prim.getAsString().trim();
+            if (raw.isEmpty()) return fallback;
+            return com.kltyton.interactiveanimation.scene.molang.MolangExpression.parse(
+                    com.kltyton.interactiveanimation.scene.molang.MolangExpression.stripMolangPrefix(raw));
+        }
+        throw new IllegalArgumentException("Expected number or MoLang string for " + name);
     }
 
     private static JsonObject optionalObject(JsonObject object, String name) {

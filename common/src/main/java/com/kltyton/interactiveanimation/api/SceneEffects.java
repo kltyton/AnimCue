@@ -85,16 +85,29 @@ public final class SceneEffects {
      * vanilla types (not implementing {@link ParticleOptions}) return {@code false} without forwarding to KBR.
      */
     public static boolean spawnParticle(Level level, Entity sourceEntity, Vec3 position, String effect, String script) {
+        return spawnParticle(level, sourceEntity, position, effect, script, 1, 0.0);
+    }
+
+    /**
+     * Spawns {@code effect} at {@code position} with evaluated MoLang {@code count} and {@code speed} parameters
+     * for vanilla/mod {@link ParticleType} entries, or forwards {@code script} to optional KBR/SBM particle bridges.
+     */
+    public static boolean spawnParticle(Level level, Entity sourceEntity, Vec3 position, String effect, String script,
+                                        int count, double speed) {
         if (level == null || position == null || effect == null || effect.isBlank()) return false;
+        int safeCount = Math.max(1, Math.min(256, count));
+        double safeSpeed = Double.isFinite(speed) ? Math.max(0.0, speed) : 0.0;
         ParticleType<?> type = SceneEffectRegistry.particle(effect);
         if (type != null) {
             if (!(type instanceof ParticleOptions options)) return false;
             if (level instanceof ServerLevel serverLevel) {
-                serverLevel.sendParticles(options, position.x, position.y, position.z, 1, 0.0, 0.0, 0.0, 0.0);
+                serverLevel.sendParticles(options, position.x, position.y, position.z, safeCount, 0.0, 0.0, 0.0, safeSpeed);
                 return true;
             }
             if (level.isClientSide()) {
-                level.addParticle(options, position.x, position.y, position.z, 0.0, 0.0, 0.0);
+                for (int i = 0; i < safeCount; i++) {
+                    level.addParticle(options, position.x, position.y, position.z, 0.0, safeSpeed, 0.0);
+                }
                 return true;
             }
             return false;

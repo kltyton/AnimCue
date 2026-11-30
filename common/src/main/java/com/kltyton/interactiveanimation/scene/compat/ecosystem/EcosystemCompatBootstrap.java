@@ -1,6 +1,10 @@
 package com.kltyton.interactiveanimation.scene.compat.ecosystem;
 
 import com.kltyton.interactiveanimation.platform.PlatformMods;
+import com.kltyton.interactiveanimation.scene.molang.compat.GeckoMolangBridge;
+import com.kltyton.interactiveanimation.scene.molang.compat.KbrMolangBridge;
+import com.kltyton.interactiveanimation.scene.molang.compat.PalMolangBridge;
+import com.kltyton.interactiveanimation.scene.molang.compat.SbmMolangBridge;
 import com.mojang.logging.LogUtils;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -23,6 +27,10 @@ public final class EcosystemCompatBootstrap {
         installIfLoaded("valkyrienskies", ValkyrienSkiesSoftBridge::install);
         installIfLoaded("create", CreateContraptionSoftBridge::install);
         installIfLoaded("superbwarfare", SuperbWarfareSoftBridge::install);
+        installIfLoaded("geckolib", GeckoMolangBridge::install);
+        installIfLoaded("kltyton_bedrock_runtime", KbrMolangBridge::install);
+        installIfLoaded("player_animation_library", PalMolangBridge::install);
+        installIfLoaded("simplebedrockmodel", SbmMolangBridge::install);
     }
 
     private static void installIfLoaded(String modId, Runnable installer) {

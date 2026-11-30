@@ -9,6 +9,7 @@ import com.kltyton.interactiveanimation.scene.anchor.BoneHierarchyMath;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
+import com.kltyton.interactiveanimation.scene.molang.compat.GeckoMolangBridge;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -25,7 +26,12 @@ public final class GeckoScenePose {
         if (!(pass.renderState() instanceof SceneRenderState scene)) return;
         var actor = scene.interactiveAnimation$actor();
         if (actor != null && actor.hasActivePose()) {
-            applyActorPose(actor, snapshots);
+            var prevRenderState = GeckoMolangBridge.enterRenderState(pass.renderState());
+            try {
+                applyActorPose(actor, snapshots);
+            } finally {
+                GeckoMolangBridge.exitRenderState(prevRenderState);
+            }
         }
         int entityId = scene.interactiveAnimation$entityId();
         if (entityId >= 0 && BoneTransformCache.isSubscribed(entityId) && pass.renderState() instanceof EntityRenderState entityState) {

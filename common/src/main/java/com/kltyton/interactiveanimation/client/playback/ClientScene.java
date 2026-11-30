@@ -15,7 +15,10 @@ import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.SceneSubject;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
+import com.kltyton.interactiveanimation.api.molang.MolangVariableStore;
 import com.kltyton.interactiveanimation.client.anchor.ClientAnchorResolver;
+import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
 import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
 import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator;
 import com.kltyton.interactiveanimation.client.network.PoseErrorSmoother;
@@ -61,6 +64,7 @@ public final class ClientScene implements SceneHandle {
     private final Set<String> primaryMissing = ClientActor.diagnostics();
     private final Map<String, TargetAnchor.Provider> dynamicAnchors = new HashMap<>();
     private final ScenePropManager propManager = new ScenePropManager();
+    private final MolangVariableStore molangVars = new MolangVariableStore();
     private UUID sessionId;
 
     private SceneDefinition definition;
@@ -371,6 +375,13 @@ public final class ClientScene implements SceneHandle {
                 }
             }
             syncLocalPlayer(player);
+            if (current != null && !current.approaching()) {
+                double remoteTime = current.seconds();
+                while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= remoteTime) {
+                    var value = definition.markers().get(marker++);
+                    executeTimelineMolang(value.instruction(), remoteTime);
+                }
+            }
             return;
         }
 
@@ -443,6 +454,7 @@ public final class ClientScene implements SceneHandle {
         if (!approaching) {
             while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= time) {
                 var value = definition.markers().get(marker++);
+                executeTimelineMolang(value.instruction(), time);
                 options.marker().accept(new PlaybackOptions.Marker(this, value.instruction(), value.seconds()));
                 if (closed()) return;
                 if (tryLocalMarkerBranch(value.instruction(), time)) return;
@@ -453,16 +465,30 @@ public final class ClientScene implements SceneHandle {
                     role -> {
                         Role value = roles.get(role);
                         return value == null || value.detached ? null : value.entity();
-                    }, this::closed);
+                    }, this::closed, molangVars);
             if (closed()) return;
             if (tryLocalWindowBranch(time)) return;
         }
         finalFrame = !approaching && time >= definition.length();
     }
 
+    private void executeTimelineMolang(String instruction, double time) {
+        if (!MolangExpression.looksLikeTimelineScript(instruction)) return;
+        try {
+            Entity primary = subjectId() >= 0 ? level.getEntity(subjectId()) : (subject != null ? subject.entity() : null);
+            MolangExpression.parse(instruction).evaluate(
+                    MolangContext.of(level, primary, null, time, definition.length(), 0.0F, molangVars));
+        } catch (RuntimeException ignored) {}
+    }
+
+    private MolangContext sceneMolangContext(double time, float partialTick) {
+        Entity primary = subjectId() >= 0 ? level.getEntity(subjectId()) : (subject != null ? subject.entity() : null);
+        return MolangContext.of(level, primary, null, time, definition.length(), partialTick, molangVars);
+    }
+
     private boolean tryLocalMarkerBranch(String instruction, double time) {
         if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
-        var ctx = new SceneBranch.Context(this, definition.id(), time, instruction);
+        var ctx = new SceneBranch.Context(this, definition.id(), time, instruction, sceneMolangContext(time, 0.0F));
         var match = BranchEvaluator.selectMarkerBranch(definition.branches(), instruction, ctx, options.advanced().branchConditions());
         if (match == null) return false;
         executeLocalBranch(match.resolveTarget(definition.id()), match.id(),
@@ -473,7 +499,7 @@ public final class ClientScene implements SceneHandle {
 
     private boolean tryLocalWindowBranch(double time) {
         if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
-        var ctx = new SceneBranch.Context(this, definition.id(), time, null);
+        var ctx = new SceneBranch.Context(this, definition.id(), time, null, sceneMolangContext(time, 0.0F));
         var match = BranchEvaluator.selectWindowBranch(definition.branches(), time, ctx, options.advanced().branchConditions());
         if (match == null) return false;
         executeLocalBranch(match.resolveTarget(definition.id()), match.id(),
@@ -484,7 +510,7 @@ public final class ClientScene implements SceneHandle {
 
     private boolean tryLocalEndBranch() {
         if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
-        var ctx = new SceneBranch.Context(this, definition.id(), seconds(), null);
+        var ctx = new SceneBranch.Context(this, definition.id(), seconds(), null, sceneMolangContext(seconds(), 0.0F));
         var match = BranchEvaluator.selectEndBranch(definition.branches(), ctx, options.advanced().branchConditions());
         if (match == null) return false;
         executeLocalBranch(match.resolveTarget(definition.id()), match.id(),
@@ -681,7 +707,7 @@ public final class ClientScene implements SceneHandle {
         }
         if (cameraBasisYaw == null) cameraBasisYaw = (double) player.getYRot();
         if ((mode == PlaybackOptions.CameraMode.AUTO || mode == PlaybackOptions.CameraMode.LOCKED) && definition.camera() != null) {
-            var authored = definition.camera().sample(actor.seconds());
+            var authored = definition.camera().sample(actor.seconds(), actor.molangContext());
             var anchor = new SceneSubject.Frame(actor.pose().position(), (float) actor.pose().rotation().y);
             var position = anchor.position().add(anchor.offset(authored.position().scale(1.0 / 16.0)));
             var rotated = authored.rotation().add(0, anchor.yaw(), 0);
@@ -784,6 +810,8 @@ public final class ClientScene implements SceneHandle {
     @Override public State state() { return state; }
     @Override public SceneId sceneId() { return definition.id(); }
     @Override public UUID sessionId() { return sessionId; }
+    @Override public void setVariable(String name, double value) { molangVars.set(name, value); }
+    @Override public double getVariable(String name) { return molangVars.get(name); }
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
 
     @Override
@@ -925,13 +953,14 @@ public final class ClientScene implements SceneHandle {
         }
 
         BoneTrack.Pose sampleLocal(double time) {
+            MolangContext mCtx = MolangContext.of(level, entity(), participant.role(), time, definition.length(), 0.0F, molangVars);
             if (warpSolver != null && warpSolver.hasWindows()) {
-                return warpSolver.solve(time, t -> motion.sample(participant.root(), t), anchorId -> {
+                return warpSolver.solve(time, t -> motion.sample(participant.root(), t, mCtx.withTime(t)), anchorId -> {
                     TargetAnchor.Transform resolved = resolveClientAnchor(this, anchorId, time);
                     return resolved == null ? null : MotionWarp.Target.fromAnchor(resolved);
                 });
             }
-            return motion.sample(participant.root(), time);
+            return motion.sample(participant.root(), time, mCtx);
         }
 
         BoneTrack.Pose actual(Entity entity) {
@@ -941,6 +970,7 @@ public final class ClientScene implements SceneHandle {
         ClientActor actor(float partialTick) {
             Entity entity = entity();
             double time = currentSampleSeconds(partialTick);
+            MolangContext mCtx = MolangContext.of(level, entity, participant.role(), time, definition.length(), partialTick, molangVars);
             BoneTrack.Pose rootPose = sampleRolePose(this, partialTick);
             BlendEvaluator.Weights weights = evaluateBlendWeights(participant.role(), time, partialTick);
             if (weights.isCrossfading()) {
@@ -956,11 +986,11 @@ public final class ClientScene implements SceneHandle {
             if (!ikConstraints.isEmpty() && weights.bones() > 1e-4F) {
                 boolean hasBend = PlayerPoseOwnership.hasBendSupport(entity);
                 solvedIk = ClientIkEvaluator.evaluate(entity, rootPose, ikConstraints,
-                        anchorId -> resolveClientAnchor(this, anchorId, time), time, hasBend);
+                        anchorId -> resolveClientAnchor(this, anchorId, time), time, hasBend, mCtx);
             }
 
             return new ClientActor(participant.role(), entity == null ? visual : entity, entity, physical,
-                    rootPose, time, bones, missing, weights, solvedIk);
+                    rootPose, time, bones, missing, weights, solvedIk, mCtx);
         }
     }
 }

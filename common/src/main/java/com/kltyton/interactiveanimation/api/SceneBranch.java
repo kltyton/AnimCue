@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.api;
 
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -89,7 +90,16 @@ public final class SceneBranch {
         }
     }
 
-    public record Context(SceneHandle playback, SceneId currentScene, double seconds, String marker) {}
+    public record Context(SceneHandle playback, SceneId currentScene, double seconds, String marker,
+                          MolangContext molang) {
+        public Context(SceneHandle playback, SceneId currentScene, double seconds, String marker) {
+            this(playback, currentScene, seconds, marker, MolangContext.atTime(seconds));
+        }
+
+        public Context {
+            molang = molang == null ? MolangContext.atTime(seconds) : molang;
+        }
+    }
 
     public record Event(SceneHandle playback, SceneId fromScene, SceneId toScene, String branchId, double blendSeconds) {}
 

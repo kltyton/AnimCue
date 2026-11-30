@@ -3,6 +3,7 @@ package com.kltyton.interactiveanimation.scene.fsm;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneStateMachine;
+import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
 import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -257,8 +258,7 @@ public final class SceneStateMachineRuntime {
                 continue;
             }
             if (tr.conditionKey() != null && !tr.conditionKey().isBlank()) {
-                Predicate<SceneBranch.Context> pred = conditions == null ? null : conditions.get(tr.conditionKey());
-                if (pred == null || !pred.test(context)) continue;
+                if (!BranchEvaluator.matchesCondition(tr.conditionKey(), context, conditions)) continue;
             }
             return executeTransition(tr, null, false);
         }

@@ -15,6 +15,9 @@ import com.kltyton.interactiveanimation.api.SceneStateMachine;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
 import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
+import com.kltyton.interactiveanimation.api.molang.MolangRegistry;
+import com.kltyton.interactiveanimation.api.molang.MolangVariableStore;
 import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
 import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
 import com.kltyton.interactiveanimation.client.network.ClientPredictionManager;
@@ -38,6 +41,7 @@ import com.kltyton.interactiveanimation.scene.ik.IkMath;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.kltyton.interactiveanimation.scene.ik.TwoBoneIkSolver;
 import com.kltyton.interactiveanimation.scene.ik.VirtualBendLimbSolver;
+import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
 import com.kltyton.interactiveanimation.scene.network.NetworkLatencyTracker;
 import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
@@ -82,6 +86,8 @@ public final class AnimCueEngineSelfTest {
         testSceneStateMachineLoopQteAndInterruptStack();
         testUniversalSocketsPropsAndEcosystemSpi();
         testAdaptiveCombatSuiteExampleParsing();
+        testMolangEngineMathVariablesAndSpi();
+        testMolangInCurvesConditionsEffectsAndSceneReader();
         System.out.println("ALL_TESTS_PASSED count=" + passed);
     }
 
@@ -881,6 +887,221 @@ public final class AnimCueEngineSelfTest {
         } catch (Exception e) {
             throw new AssertionError("Failed reading adaptive_combat_suite example: " + e.getMessage(), e);
         }
+    }
+
+    private static void testMolangEngineMathVariablesAndSpi() {
+        MolangVariableStore vars = new MolangVariableStore();
+        MolangContext ctx = new MolangContext(null, null, "attacker", 0.5, 2.0, 0.25F, vars, Map.of("hit_scale", 1.5));
+
+        // 1. Degree-based Bedrock trigonometry & PAL MochaMathExtensions easings
+        assertNear(1.0, MolangExpression.parse("math.sin(90)").evaluate(ctx), 1e-6, "math.sin(90 deg) == 1");
+        assertNear(-1.0, MolangExpression.parse("math.cos(180)").evaluate(ctx), 1e-6, "math.cos(180 deg) == -1");
+        assertNear(90.0, MolangExpression.parse("math.atan2(1, 0)").evaluate(ctx), 1e-6, "math.atan2(1,0) == 90 deg");
+        assertNear(0.75, MolangExpression.parse("math.ease_out_quad(0.5)").evaluate(ctx), 1e-6, "PAL ease_out_quad(0.5)");
+        assertNear(0.125, MolangExpression.parse("math.ease_in_cubic(0.5)").evaluate(ctx), 1e-6, "PAL ease_in_cubic(0.5)");
+        assertNear(0.5, MolangExpression.parse("math.hermite_blend(0.5)").evaluate(ctx), 1e-6, "hermite_blend(0.5)");
+        assertNear(0.5, MolangExpression.parse("q.anim_time").evaluate(ctx), 1e-6, "q.anim_time");
+        assertNear(2.0, MolangExpression.parse("q.anim_length").evaluate(ctx), 1e-6, "q.anim_length");
+        assertNear(1.5, MolangExpression.parse("c.hit_scale").evaluate(ctx), 1e-6, "c.hit_scale");
+
+        // 2. Multi-statement scripts, t.* temps, v.* persistent vars, ??, ?:, logical ops, return
+        double scriptResult = MolangExpression.parse(
+                "t.a = 3; v.combo = (v.combo ?? 0) + t.a; t.flag = v.combo >= 3 && q.anim_time > 0.2; return t.flag ? v.combo * 2 : -1;")
+                .evaluate(ctx);
+        assertNear(6.0, scriptResult, 1e-6, "Multi-statement return script");
+        assertNear(3.0, vars.get("combo"), 1e-6, "v.combo persisted in store");
+        assertNear(7.0, MolangExpression.parse("(v.missing ?? 7)").evaluate(ctx), 1e-6, "Null-coalescing fallback");
+
+        // 3. Public SPI: custom query, parameterized query function, custom math, and fallback ecosystem bridge
+        MolangRegistry.registerQuery("selftest_power", c -> 42.0);
+        MolangRegistry.registerQueryFunction("selftest_scale", (a, c) -> a.length > 0 ? a[0] * 10.0 : 0.0);
+        MolangRegistry.registerMathFunction("selftest_double", (a, c) -> a.length > 0 ? a[0] * 2.0 : 0.0);
+        AtomicReference<Double> syncedExternal = new AtomicReference<>(9.0);
+        MolangRegistry.registerBridge(new MolangRegistry.MolangBridge() {
+            @Override public String modId() { return "selftest_ecosystem"; }
+            @Override public int priority() { return 40; }
+            @Override public double resolveQuery(String name, double[] a, MolangContext c) {
+                if ("anim_time".equals(name)) return 999.0; // MUST NOT shadow AnimCue built-in q.anim_time!
+                if ("custom_mod_charge".equals(name)) return 7.5;
+                return Double.NaN;
+            }
+            @Override public double readVariable(String name, MolangContext c) {
+                return "ext_charge".equals(name) ? syncedExternal.get() : Double.NaN;
+            }
+            @Override public void writeVariable(String name, double value, MolangContext c) {
+                if ("ext_charge".equals(name)) syncedExternal.set(value);
+            }
+        });
+        assertNear(42.0, MolangExpression.parse("q.selftest_power").evaluate(ctx), 1e-6, "SPI registerQuery");
+        assertNear(35.0, MolangExpression.parse("q.selftest_scale(3.5)").evaluate(ctx), 1e-6, "SPI registerQueryFunction");
+        assertNear(16.0, MolangExpression.parse("math.selftest_double(8)").evaluate(ctx), 1e-6, "SPI registerMathFunction");
+        assertNear(0.5, MolangExpression.parse("q.anim_time").evaluate(ctx), 1e-6,
+                "Fallback bridge MUST NOT shadow AnimCue authoritative q.anim_time");
+        assertNear(7.5, MolangExpression.parse("q.custom_mod_charge").evaluate(ctx), 1e-6,
+                "Fallback bridge custom query resolves cleanly");
+        assertNear(9.0, MolangExpression.parse("v.ext_charge").evaluate(ctx), 1e-6,
+                "External bridge variable read");
+        MolangExpression.parse("v.ext_charge = 15;").evaluate(ctx);
+        assertNear(15.0, syncedExternal.get(), 1e-6, "External bridge variable write propagation");
+        assertTrue(MolangExpression.looksLikeTimelineScript("v.combo = v.combo + 1;"), "Script detected");
+        assertTrue(!MolangExpression.looksLikeTimelineScript("hit_window"), "Plain marker label is NOT a script");
+        pass("MolangEngineMathVariablesAndSpi");
+    }
+
+    private static void testMolangInCurvesConditionsEffectsAndSceneReader() {
+        String molangSceneJson = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": {
+                    "animation.test.molang": {
+                      "animation_length": 2.0,
+                      "loop": false,
+                      "bones": {},
+                      "timeline": {
+                        "0.0": "v.charge = 1; v.bend_y = 20;",
+                        "0.5": "v.charge = v.charge + 1;"
+                      },
+                      "sound_effects": {
+                        "0.25": {
+                          "effect": "minecraft:entity.player.attack.sweep",
+                          "volume": "0.5 + v.charge * 0.25",
+                          "pitch": "1.0 + math.sin(q.anim_time * 180) * 0.2",
+                          "condition": "v.charge >= 1",
+                          "pre_effect_script": "v.sfx_fired = 1;"
+                        }
+                      },
+                      "particle_effects": {
+                        "0.5": {
+                          "effect": "minecraft:crit",
+                          "locator": "right_hand",
+                          "count": "math.floor(3 + v.charge * 2)",
+                          "speed": "0.1 * v.charge",
+                          "offset": ["v.charge * 0.5", "0.25", 0],
+                          "condition": "v.charge >= 2",
+                          "pre_effect_script": "v.vfx_fired = 1;"
+                        }
+                      }
+                    }
+                  },
+                  "interactive_animation:interactions": {
+                    "animation.test.molang": {
+                      "participants": [
+                        {
+                          "role": "attacker",
+                          "type": "entity",
+                          "id": "minecraft:player",
+                          "bones": {
+                            "interactive_animation:root": {
+                              "position": { "0.0": ["q.anim_time * 16", 0, 0], "1.0": ["q.anim_time * 16", 0, 0] }
+                            },
+                            "right_arm": {
+                              "rotation": { "0.0": ["math.sin(q.anim_time * 180) * 90", 0, 0] },
+                              "bend": { "0.0": ["math.cos(q.anim_time * 180) * 30", "v.bend_y", 0] }
+                            },
+                            "left_arm": {
+                              "rotation": { "0.0": [10, 20, 30] }
+                            }
+                          },
+                          "ik": [
+                            {
+                              "id": "molang_ik",
+                              "type": "two_bone",
+                              "chain": ["right_arm"],
+                              "target": "hand_anchor",
+                              "weight": "math.clamp(v.charge * 0.5, 0, 1)"
+                            }
+                          ]
+                        }
+                      ],
+                      "camera": {
+                        "position": { "0.0": [0, "v.charge * 4", 0] }
+                      },
+                      "anchors": {
+                        "hand_anchor": { "role": "attacker", "bone": "right_arm" }
+                      },
+                      "branches": [
+                        {
+                          "id": "charged_branch",
+                          "trigger": "window",
+                          "start": 0.2,
+                          "end": 1.5,
+                          "condition": "v.charge >= 2 && q.anim_time >= 0.4",
+                          "target": "animation.test.followup"
+                        }
+                      ],
+                      "state_machine": {
+                        "initial_state": "charge",
+                        "states": {
+                          "charge": {
+                            "scene": "animation.test.molang",
+                            "playback_mode": "once",
+                            "transitions": [
+                              { "trigger": "on_condition", "condition": "v.charge >= 2", "target_state": "release" }
+                            ]
+                          },
+                          "release": { "scene": "animation.test.molang", "playback_mode": "once" }
+                        }
+                      }
+                    }
+                  }
+                }
+                """;
+        var defs = SceneReader.read("test:molang.animation.json", new StringReader(molangSceneJson));
+        SceneDefinition def = defs.get(new SceneId("test:molang.animation.json", "animation.test.molang"));
+        assertTrue(def != null, "MoLang scene parsed");
+
+        MolangVariableStore vars = new MolangVariableStore();
+        MolangContext ctxAt05 = new MolangContext(null, null, "attacker", 0.5, 2.0, 0.0F, vars, Map.of());
+
+        // Execute timeline scripts at t=0.0 and t=0.5
+        MolangExpression.parse(def.markers().get(0).instruction()).evaluate(ctxAt05);
+        assertNear(1.0, vars.get("charge"), 1e-6, "Timeline t=0 set v.charge=1");
+        assertNear(20.0, vars.get("bend_y"), 1e-6, "Timeline t=0 set v.bend_y=20");
+
+        // Dynamic vs constant curve fast-path check
+        var attacker = def.participants().get(0);
+        assertTrue(attacker.root().position().isDynamic(), "Root MoLang curve is dynamic");
+        assertTrue(attacker.bones().get("right_arm").isDynamic(), "right_arm MoLang curve is dynamic");
+        assertTrue(!attacker.bones().get("left_arm").isDynamic(), "Pure numeric left_arm hits constant fast path");
+        assertNear(8.0, attacker.root().position().sample(0.5, ctxAt05).x, 1e-5, "Root position MoLang at t=0.5 -> 8px");
+        assertNear(90.0, attacker.bones().get("right_arm").sample(0.5, ctxAt05).rotation().x, 1e-5,
+                "right_arm rotation sin(90)*90 == 90");
+        assertNear(20.0, attacker.bones().get("right_arm").bend().sample(0.5, ctxAt05).y, 1e-5,
+                "PAL More Rotation bend Y axis reads v.bend_y == 20");
+        assertNear(4.0, def.camera().position().sample(0.5, ctxAt05).y, 1e-5, "Camera position reads v.charge*4 == 4");
+        assertNear(0.5, attacker.ikConstraints().get(0).weight().sampleClamped01(0.5, ctxAt05), 1e-5,
+                "IK weight MoLang evaluates to 0.5 when v.charge=1");
+
+        // BranchEvaluator with MoLang condition: false at v.charge=1, true after timeline t=0.5 increments v.charge=2
+        var branchCtx1 = new SceneBranch.Context(null, def.id(), 0.5, null, ctxAt05);
+        assertTrue(BranchEvaluator.selectWindowBranch(def.branches(), 0.5, branchCtx1, Map.of()) == null,
+                "MoLang branch must NOT fire while v.charge==1");
+        MolangExpression.parse(def.markers().get(1).instruction()).evaluate(ctxAt05);
+        assertNear(2.0, vars.get("charge"), 1e-6, "Timeline t=0.5 incremented v.charge=2");
+        assertNear(1.0, attacker.ikConstraints().get(0).weight().sampleClamped01(0.5, ctxAt05), 1e-5,
+                "IK weight MoLang updates to 1.0 when v.charge=2");
+        var branchMatch = BranchEvaluator.selectWindowBranch(def.branches(), 0.5, branchCtx1, Map.of());
+        assertTrue(branchMatch != null && "charged_branch".equals(branchMatch.id()),
+                "MoLang branch fires once v.charge>=2");
+
+        // StateMachine on_condition with MoLang
+        var fsm = new SceneStateMachineRuntime(def.stateMachine());
+        var tr = fsm.tick(0.05, 0.5, branchCtx1, Map.of());
+        assertTrue(tr.action() == SceneStateMachineRuntime.ActionType.TRANSITION
+                && tr.targetState() != null && "release".equals(tr.targetState().name()),
+                "FSM on_condition MoLang transition triggers release state");
+
+        // Sound & Particle MoLang parameters parsed and evaluated
+        var sfx = def.sounds().get(0);
+        assertTrue(sfx.condition() != null && sfx.condition().evaluateBool(ctxAt05), "Sound condition v.charge>=1 passes");
+        assertNear(1.0, sfx.volume().evaluate(ctxAt05), 1e-5, "Sound volume 0.5 + 2*0.25 == 1.0");
+        assertNear(1.2, sfx.pitch().evaluate(ctxAt05), 1e-5, "Sound pitch 1.0 + sin(90)*0.2 == 1.2");
+        var vfx = def.particles().get(0);
+        assertTrue(vfx.condition() != null && vfx.condition().evaluateBool(ctxAt05), "Particle condition v.charge>=2 passes");
+        assertTrue((int) Math.round(vfx.count().evaluate(ctxAt05)) == 7, "Particle count floor(3 + 2*2) == 7");
+        assertNear(0.2, vfx.speed().evaluate(ctxAt05), 1e-5, "Particle speed 0.1*2 == 0.2");
+        assertNear(1.0, vfx.offset().sample(0.5, ctxAt05).x, 1e-5, "Particle offset.x == 1.0");
+        pass("MolangInCurvesConditionsEffectsAndSceneReader");
     }
 
     private static void pass(String name) {

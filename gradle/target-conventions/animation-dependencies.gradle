@@ -7,22 +7,38 @@ def compileScope = remapsMods ? 'modCompileOnly' : 'compileOnly'
 def runScope = remapsMods ? 'modRuntimeOnly' : 'runtimeOnly'
 
 repositories {
-    maven { url = uri('https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/') }
-    maven { url = uri('https://repo.redlance.org/public') }
-    maven { url = uri('https://api.modrinth.com/maven') }
+    exclusiveContent {
+        forRepository { maven { url = uri('https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/') } }
+        filter {
+            includeGroup('com.geckolib')
+            includeGroup('software.bernie.geckolib')
+            includeGroup('com.eliotlash.mclib')
+        }
+    }
+    exclusiveContent {
+        forRepository { maven { url = uri('https://repo.redlance.org/public') } }
+        filter {
+            includeGroup('com.zigythebird.playeranim')
+            includeGroup('com.zigythebird')
+            includeGroup('org.redlance.mochafloats')
+            includeGroup('org.redlance.common-utils')
+        }
+    }
+    exclusiveContent {
+        forRepository { maven { url = uri('https://api.modrinth.com/maven') } }
+        filter { includeGroup('maven.modrinth') }
+    }
     maven { url = uri('https://maven.fabricmc.net/') }
-    maven {
-        url = uri('https://maven.kosmx.dev/')
-        content {
+    exclusiveContent {
+        forRepository { maven { url = uri('https://maven.kosmx.dev/') } }
+        filter {
             includeGroup('dev.kosmx.player-anim')
             includeGroup('io.github.kosmx.bendy-lib')
         }
     }
-    maven {
-        url = uri('https://maven.sighs.cc/repository/maven-public/')
-        content {
-            includeModule 'com.kltyton', "kltyton_bedrock_runtime-common-${minecraft_version}"
-        }
+    exclusiveContent {
+        forRepository { maven { url = uri('https://maven.sighs.cc/repository/maven-public/') } }
+        filter { includeModule('com.kltyton', "kltyton_bedrock_runtime-common-${minecraft_version}") }
     }
     if (compatibilityRun && loader == 'fabric') {
         maven {
@@ -36,7 +52,7 @@ dependencies {
     add(compileScope, "${geckoModule}:${geckolib_version}")
     add(runScope, "${geckoModule}:${geckolib_version}")
     // Optional compile-only soft compatibility with Kltyton Bedrock Runtime (Lite and full share the same API).
-    compileOnly("com.kltyton:kltyton_bedrock_runtime-common-${minecraft_version}:0.4.5-lite") {
+    compileOnly("com.kltyton:kltyton_bedrock_runtime-common-${minecraft_version}:0.5.0-lite") {
         transitive = false
     }
     if (loader == 'forge') {
@@ -54,7 +70,7 @@ dependencies {
         add(runScope, "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}")
     }
     if (minecraft_version != '1.20.1') {
-        def palVersion = ['26.2': '1.2.9+mc.26.2', '26.1.2': '1.2.9+mc.26.1', '1.21.1': '1.1.6+mc.1.21.1'][minecraft_version]
+        def palVersion = ['26.2': '1.2.9+mc.26.2', '26.1.2': '1.2.10+mc.26.1', '1.21.1': '1.1.6+mc.1.21.1'][minecraft_version]
         def loaderArtifact = loader == 'fabric' ? 'PlayerAnimationLibFabric' : 'PlayerAnimationLibNeo'
         add(compileScope, "com.zigythebird.playeranim:${loaderArtifact}:${palVersion}") { transitive = false }
         compileOnly("com.zigythebird.playeranim:PlayerAnimationLibCore:${palVersion}") { transitive = false }

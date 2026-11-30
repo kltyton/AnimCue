@@ -18,7 +18,10 @@ import com.kltyton.interactiveanimation.api.SocketRegistry;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
 import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
+import com.kltyton.interactiveanimation.api.molang.MolangVariableStore;
 import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
+import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneAssets;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
@@ -74,6 +77,7 @@ final class ServerScene implements SceneHandle {
     private final Map<String, TargetAnchor.Provider> dynamicAnchors = new HashMap<>();
     private final NetworkLatencyTracker latencyTracker = new NetworkLatencyTracker();
     private final ScenePropManager propManager = new ScenePropManager();
+    private final MolangVariableStore molangVars = new MolangVariableStore();
     private final List<Runnable> combatRestores = new ArrayList<>();
     private SceneStateMachineRuntime stateMachineRuntime;
     private SceneSubject.Frame relocatedOriginFrame;
@@ -445,10 +449,11 @@ final class ServerScene implements SceneHandle {
             state = State.PLAYING;
             while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= seconds) {
                 var event = definition.markers().get(marker++);
+                executeTimelineMolang(event.instruction());
                 options.marker().accept(new PlaybackOptions.Marker(this, event.instruction(), event.seconds()));
                 if (closed()) return;
                 if (stateMachineRuntime != null) {
-                    var smCtx = new SceneBranch.Context(this, definition.id(), seconds, event.instruction());
+                    var smCtx = new SceneBranch.Context(this, definition.id(), seconds, event.instruction(), sceneMolangContext());
                     if (applyStateMachineDecision(stateMachineRuntime.onMarker(
                             event.instruction(), seconds, smCtx, options.advanced().branchConditions()))) return;
                 }
@@ -460,10 +465,10 @@ final class ServerScene implements SceneHandle {
                     role -> {
                         Role value = roles.get(role);
                         return value == null || value.detached ? null : value.entity;
-                    }, this::closed);
+                    }, this::closed, molangVars);
             if (closed()) return;
             if (stateMachineRuntime != null) {
-                var smCtx = new SceneBranch.Context(this, definition.id(), seconds, null);
+                var smCtx = new SceneBranch.Context(this, definition.id(), seconds, null, sceneMolangContext());
                 if (applyStateMachineDecision(stateMachineRuntime.tick(
                         0.05, seconds, smCtx, options.advanced().branchConditions()))) return;
             }
@@ -474,9 +479,20 @@ final class ServerScene implements SceneHandle {
         finalFrame = !approaching && seconds >= definition.length();
     }
 
+    private void executeTimelineMolang(String instruction) {
+        if (!MolangExpression.looksLikeTimelineScript(instruction)) return;
+        try {
+            MolangExpression.parse(instruction).evaluate(sceneMolangContext());
+        } catch (RuntimeException ignored) {}
+    }
+
+    private MolangContext sceneMolangContext() {
+        return MolangContext.of(level, subject.entity(), null, seconds, definition.length(), 0.0F, molangVars);
+    }
+
     private boolean tryMarkerBranch(String instruction) {
         if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
-        var ctx = new SceneBranch.Context(this, definition.id(), seconds, instruction);
+        var ctx = new SceneBranch.Context(this, definition.id(), seconds, instruction, sceneMolangContext());
         SceneBranch.Rule match = BranchEvaluator.selectMarkerBranch(
                 definition.branches(), instruction, ctx, options.advanced().branchConditions());
         if (match == null) return false;
@@ -486,7 +502,7 @@ final class ServerScene implements SceneHandle {
 
     private boolean tryWindowBranch() {
         if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
-        var ctx = new SceneBranch.Context(this, definition.id(), seconds, null);
+        var ctx = new SceneBranch.Context(this, definition.id(), seconds, null, sceneMolangContext());
         SceneBranch.Rule match = BranchEvaluator.selectWindowBranch(
                 definition.branches(), seconds, ctx, options.advanced().branchConditions());
         if (match == null) return false;
@@ -496,7 +512,7 @@ final class ServerScene implements SceneHandle {
 
     private boolean tryEndBranch() {
         if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
-        var ctx = new SceneBranch.Context(this, definition.id(), seconds, null);
+        var ctx = new SceneBranch.Context(this, definition.id(), seconds, null, sceneMolangContext());
         SceneBranch.Rule match = BranchEvaluator.selectEndBranch(
                 definition.branches(), ctx, options.advanced().branchConditions());
         if (match == null) return false;
@@ -921,6 +937,16 @@ final class ServerScene implements SceneHandle {
         }
     }
 
+    @Override
+    public void setVariable(String name, double value) {
+        molangVars.set(name, value);
+    }
+
+    @Override
+    public double getVariable(String name) {
+        return molangVars.get(name);
+    }
+
     private Role role(String name) {
         Role role = roles.get(name);
         if (role == null) throw new IllegalArgumentException("Unknown role " + name);
@@ -1014,11 +1040,12 @@ final class ServerScene implements SceneHandle {
             if (entity != null && !driven()) {
                 return new BoneTrack.Pose(entity.position(), new Vec3(0, entity.getYRot(), 0), BoneTrack.UNIT_SCALE);
             }
+            MolangContext mCtx = MolangContext.of(level, entity, participant.role(), time, definition.length(), 0.0F, molangVars);
             if (warpSolver != null && warpSolver.hasWindows()) {
-                return warpSolver.solve(time, t -> motion.sample(participant.root(), t),
+                return warpSolver.solve(time, t -> motion.sample(participant.root(), t, mCtx.withTime(t)),
                         anchorId -> resolveWarpTarget(this, anchorId));
             }
-            return motion.sample(participant.root(), time);
+            return motion.sample(participant.root(), time, mCtx);
         }
     }
 }

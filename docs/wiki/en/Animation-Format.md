@@ -109,7 +109,25 @@ Supported `lerp_mode` values:
 - `"linear"` (default): linear interpolation between `previous.post` and `next.pre`.
 - `"catmullrom"`: Catmull-Rom cubic spline interpolation across neighboring keyframes.
 
-All curve components must be finite numbers (Molang string expressions are not supported inside `interactive_animation:interactions` tracks).
+Curve components accept finite numbers **or MoLang string expressions** (pure numeric curves automatically take a zero-allocation constant fast path).
+
+### MoLang Support & Ecosystem Bridges
+
+AnimCue ships a built-in zero-dependency MoLang engine (degree-based Bedrock `math.*`, PAL `MochaMathExtensions` easing curves, 75+ standard `q.*` / `query.*` entity & world queries, per-scene persistent `v.*` / `variable.*`, local `t.*` / `temp.*`, `c.*` / `context.*`, `??`, `?:`, logical/comparison operators, `;`, and `return`), usable in:
+
+- **Transform curves**: bone `position`, `rotation`, `scale`, `bend` (including 3-axis PAL More Rotation), `interactive_animation:root`, and `camera` (`[x, y, z]`, `"vector"`, `"pre"`, `"post"`).
+- **IK weights**: `ik[].weight` as a MoLang string or timestamped MoLang curve.
+- **Timeline scripts**: `timeline` strings containing assignments/expressions (e.g. `"v.charge = (v.charge ?? 0) + 1;"`) execute automatically on the scene's `MolangVariableStore` while still firing marker listeners; plain marker labels (e.g. `"hit_window"`) remain unaffected.
+- **Branch & State Machine conditions**: `branches[].condition` and `state_machine.states.<name>.transitions[].condition` accept MoLang boolean expressions directly (e.g. `"v.charge >= 2 && q.health > 5"`) alongside registered Java predicates.
+- **Sound & Particle keyframes**: `sound_effects` (`volume`, `pitch`, `condition`, `pre_effect_script`) and `particle_effects` (`count`, `speed`, `offset`, `condition`, `pre_effect_script`).
+
+When optional animation runtimes are installed, AnimCue automatically enables zero-reflection MoLang soft bridges (while keeping AnimCue's actor-scoped built-in queries authoritative for standard queries):
+
+- **GeckoLib 4 & 5**: reads custom mod-registered `query.*` / `variable.*` (with active `GeoRenderState` scoped on GeckoLib 5).
+- **Kltyton Bedrock Runtime (KBR)**: resolves custom KBR `MolangQueries`, client-synced `has_target` / `is_in_love` via `IMolangEntityState`, and bidirectionally syncs actor `v.*` variables.
+- **Player Animation Library (PAL 1.1/1.2 + Extensions)**: invokes `MolangEvent.MOLANG_EVENT` so custom PAL extension queries work automatically alongside PAL More Rotation 3-axis `bend` expressions.
+- **SimpleBedrockModel (SBM v1 & v2)**: covers all `MolangEntityContext` / `MolangLivingContext` queries natively and supports optional `SbmMolangBridge.bindContext(entity, sbmContext)` for custom `@QueryBinding`s and `MutableObjectBinding` variable sync.
+- **Public SPI**: register custom queries, math functions, or bridges via `MolangRegistry.registerQuery(...)`, `registerQueryFunction(...)`, `registerMathFunction(...)`, and `registerBridge(...)`, or read/write live scene variables via `SceneHandle#setVariable` / `getVariable`.
 
 ---
 

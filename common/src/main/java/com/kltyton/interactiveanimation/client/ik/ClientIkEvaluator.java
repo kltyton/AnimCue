@@ -2,6 +2,7 @@ package com.kltyton.interactiveanimation.client.ik;
 
 import com.kltyton.interactiveanimation.api.IkConstraint;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.compat.EntityMetricsCompat;
@@ -29,6 +30,14 @@ public final class ClientIkEvaluator {
                                                            List<IkConstraint.Spec> constraints,
                                                            Function<String, TargetAnchor.Transform> anchorResolver,
                                                            double seconds, boolean hasBendChannel) {
+        return evaluate(actorEntity, actorPose, constraints, anchorResolver, seconds, hasBendChannel, null);
+    }
+
+    public static Map<String, SolvedBoneOverride> evaluate(Entity actorEntity, BoneTrack.Pose actorPose,
+                                                           List<IkConstraint.Spec> constraints,
+                                                           Function<String, TargetAnchor.Transform> anchorResolver,
+                                                           double seconds, boolean hasBendChannel,
+                                                           MolangContext molangContext) {
         if (constraints == null || constraints.isEmpty() || actorPose == null || anchorResolver == null) {
             return Map.of();
         }
@@ -38,7 +47,9 @@ public final class ClientIkEvaluator {
         var overrides = new LinkedHashMap<String, SolvedBoneOverride>();
 
         for (IkConstraint.Spec spec : constraints) {
-            double rawWeight = spec.weight().sampleClamped01(seconds);
+            double rawWeight = molangContext == null
+                    ? spec.weight().sampleClamped01(seconds)
+                    : spec.weight().sampleClamped01(seconds, molangContext);
             if (rawWeight <= 1e-4) continue;
             float weight = (float) rawWeight;
 

@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.client.playback;
 
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
@@ -11,20 +12,30 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
-/** Render data for one participant at a sampled instant, including blend weights and solved IK overrides. */
+/** Render data for one participant at a sampled instant, including blend weights, solved IK overrides, and MoLang context. */
 public record ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
                           double seconds, Map<String, BoneTrack> bones, Set<String> missing,
-                          BlendEvaluator.Weights blend, Map<String, SolvedBoneOverride> ikOverrides) {
+                          BlendEvaluator.Weights blend, Map<String, SolvedBoneOverride> ikOverrides,
+                          MolangContext molangContext) {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     public ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
                        double seconds, Map<String, BoneTrack> bones, Set<String> missing) {
-        this(role, visual, bound, physical, pose, seconds, bones, missing, BlendEvaluator.Weights.FULL, Map.of());
+        this(role, visual, bound, physical, pose, seconds, bones, missing, BlendEvaluator.Weights.FULL, Map.of(), null);
+    }
+
+    public ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
+                       double seconds, Map<String, BoneTrack> bones, Set<String> missing,
+                       BlendEvaluator.Weights blend, Map<String, SolvedBoneOverride> ikOverrides) {
+        this(role, visual, bound, physical, pose, seconds, bones, missing, blend, ikOverrides, null);
     }
 
     public ClientActor {
         blend = blend == null ? BlendEvaluator.Weights.FULL : blend;
         ikOverrides = ikOverrides == null ? Map.of() : Map.copyOf(ikOverrides);
+        molangContext = molangContext == null
+                ? MolangContext.of(bound != null ? bound.level() : null, bound, role, seconds, 0.0, 0.0F, null)
+                : molangContext;
     }
 
     public float boneBlendWeight() {
@@ -51,18 +62,18 @@ public record ClientActor(String role, Object visual, Entity bound, boolean phys
         return null;
     }
 
-    /** Samples a bone track with optional branch crossfade from the outgoing snapshot. */
+    /** Samples a bone track (evaluating MoLang expressions if present) with optional branch crossfade. */
     public BoneTrack.Pose sampleBone(String name, BoneTrack track) {
-        BoneTrack.Pose incoming = track.sample(seconds);
+        BoneTrack.Pose incoming = track.sample(seconds, molangContext);
         if (!blend.isCrossfading()) return incoming;
         BoneTrack.Pose outgoing = blend.outgoing().bones().get(name);
         if (outgoing == null) return incoming;
         return BlendEvaluator.crossfadePose(outgoing, incoming, blend.crossfadeProgress());
     }
 
-    /** Samples a bone bend channel (in degrees) with optional branch crossfade. */
+    /** Samples a bone bend channel (in degrees, evaluating MoLang expressions if present) with optional branch crossfade. */
     public Vec3 sampleBend(String name, BoneTrack track) {
-        Vec3 incoming = track != null && track.hasBend() ? track.bend().sample(seconds) : Vec3.ZERO;
+        Vec3 incoming = track != null && track.hasBend() ? track.bend().sample(seconds, molangContext) : Vec3.ZERO;
         if (!blend.isCrossfading()) return incoming;
         Vec3 outgoing = blend.outgoing().bends().get(name);
         if (outgoing == null) return incoming;

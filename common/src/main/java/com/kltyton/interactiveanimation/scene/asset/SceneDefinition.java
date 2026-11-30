@@ -99,7 +99,41 @@ public record SceneDefinition(SceneId id, double length, JsonObject primaryAnima
 
     public record Marker(double seconds, String instruction) {}
 
-    public record SoundKeyframe(double seconds, String role, String effect, String locator) {}
+    public record SoundKeyframe(double seconds, String role, String effect, String locator,
+                                com.kltyton.interactiveanimation.scene.molang.MolangExpression volume,
+                                com.kltyton.interactiveanimation.scene.molang.MolangExpression pitch,
+                                com.kltyton.interactiveanimation.scene.molang.MolangExpression condition,
+                                String script) {
+        public SoundKeyframe(double seconds, String role, String effect, String locator) {
+            this(seconds, role, effect, locator,
+                    com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE,
+                    com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE,
+                    null, "");
+        }
 
-    public record ParticleKeyframe(double seconds, String role, String effect, String locator, String script) {}
+        public SoundKeyframe {
+            volume = volume == null ? com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE : volume;
+            pitch = pitch == null ? com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE : pitch;
+            script = script == null ? "" : script;
+        }
+    }
+
+    public record ParticleKeyframe(double seconds, String role, String effect, String locator, String script,
+                                   com.kltyton.interactiveanimation.scene.molang.MolangExpression count,
+                                   com.kltyton.interactiveanimation.scene.molang.MolangExpression speed,
+                                   AnimationCurve offset,
+                                   com.kltyton.interactiveanimation.scene.molang.MolangExpression condition) {
+        public ParticleKeyframe(double seconds, String role, String effect, String locator, String script) {
+            this(seconds, role, effect, locator, script,
+                    com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE,
+                    com.kltyton.interactiveanimation.scene.molang.MolangExpression.ZERO,
+                    null, null);
+        }
+
+        public ParticleKeyframe {
+            script = script == null ? "" : script;
+            count = count == null ? com.kltyton.interactiveanimation.scene.molang.MolangExpression.ONE : count;
+            speed = speed == null ? com.kltyton.interactiveanimation.scene.molang.MolangExpression.ZERO : speed;
+        }
+    }
 }

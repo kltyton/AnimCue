@@ -1,34 +1,55 @@
 package com.kltyton.interactiveanimation.scene.asset;
 
 import com.google.gson.JsonElement;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
+import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** Numeric scalar timeline curve used for weights (e.g. IK constraint weights). */
+/**
+ * Scalar timeline curve used for IK weights and dynamic effect parameters,
+ * supporting both static numbers (fast path) and live MoLang expressions.
+ */
 public final class ScalarCurve {
-    private record Frame(double before, double after, boolean spline) {}
+    private record Frame(MolangExpression before, MolangExpression after, boolean spline) {
+        boolean isConstant() {
+            return before.isConstant() && after.isConstant();
+        }
+    }
 
     public static final ScalarCurve ZERO = constant(0.0);
     public static final ScalarCurve ONE = constant(1.0);
 
     private final double[] times;
     private final Frame[] frames;
+    private final boolean dynamic;
 
     private ScalarCurve(TreeMap<Double, Frame> keys) {
         this.times = new double[keys.size()];
         this.frames = new Frame[keys.size()];
+        boolean hasDynamic = false;
         int i = 0;
         for (Map.Entry<Double, Frame> entry : keys.entrySet()) {
             times[i] = entry.getKey();
-            frames[i++] = entry.getValue();
+            Frame f = entry.getValue();
+            frames[i++] = f;
+            if (!f.isConstant()) hasDynamic = true;
         }
+        this.dynamic = hasDynamic;
     }
 
     public static ScalarCurve constant(double value) {
-        if (!Double.isFinite(value)) throw new IllegalArgumentException("Scalar curve value must be finite");
+        MolangExpression c = MolangExpression.constant(value);
         var keys = new TreeMap<Double, Frame>();
-        keys.put(0.0, new Frame(value, value, false));
+        keys.put(0.0, new Frame(c, c, false));
+        return new ScalarCurve(keys);
+    }
+
+    public static ScalarCurve expression(String molang) {
+        MolangExpression expr = MolangExpression.parse(molang);
+        var keys = new TreeMap<Double, Frame>();
+        keys.put(0.0, new Frame(expr, expr, false));
         return new ScalarCurve(keys);
     }
 
@@ -41,7 +62,8 @@ public final class ScalarCurve {
             if (!Double.isFinite(t) || t < 0 || !Double.isFinite(v)) {
                 throw new IllegalArgumentException("Invalid scalar keyframe at " + t);
             }
-            keys.put(t == 0.0 ? 0.0 : t, new Frame(v, v, false));
+            MolangExpression c = MolangExpression.constant(v);
+            keys.put(t == 0.0 ? 0.0 : t, new Frame(c, c, false));
         }
         return new ScalarCurve(keys);
     }
@@ -49,9 +71,10 @@ public final class ScalarCurve {
     public static ScalarCurve read(JsonElement json, double fallback) {
         TreeMap<Double, Frame> keys = new TreeMap<>();
         if (json == null || json.isJsonNull()) {
-            keys.put(0.0, new Frame(fallback, fallback, false));
-        } else if (json.isJsonPrimitive() && json.getAsJsonPrimitive().isNumber()) {
-            double v = finite(json);
+            MolangExpression c = MolangExpression.constant(fallback);
+            keys.put(0.0, new Frame(c, c, false));
+        } else if (json.isJsonPrimitive() && (json.getAsJsonPrimitive().isNumber() || json.getAsJsonPrimitive().isString())) {
+            MolangExpression v = expr(json);
             keys.put(0.0, new Frame(v, v, false));
         } else if (json.isJsonObject() && (json.getAsJsonObject().has("pre") || json.getAsJsonObject().has("post"))) {
             keys.put(0.0, frame(json));
@@ -62,16 +85,19 @@ public final class ScalarCurve {
                     throw new IllegalArgumentException("Invalid or duplicate scalar keyframe time " + entry.getKey());
                 }
             }
-            if (keys.isEmpty()) keys.put(0.0, new Frame(fallback, fallback, false));
+            if (keys.isEmpty()) {
+                MolangExpression c = MolangExpression.constant(fallback);
+                keys.put(0.0, new Frame(c, c, false));
+            }
         } else {
-            throw new IllegalArgumentException("Expected numeric value or keyframe map for scalar curve");
+            throw new IllegalArgumentException("Expected numeric/MoLang value or keyframe map for scalar curve");
         }
         return new ScalarCurve(keys);
     }
 
     private static Frame frame(JsonElement json) {
         if (!json.isJsonObject()) {
-            double v = finite(json);
+            MolangExpression v = expr(json);
             return new Frame(v, v, false);
         }
         var obj = json.getAsJsonObject();
@@ -82,16 +108,29 @@ public final class ScalarCurve {
         if (!mode.equals("linear") && !mode.equals("catmullrom")) {
             throw new IllegalArgumentException("Unknown scalar interpolation " + mode);
         }
-        return new Frame(finite(pre), finite(post), mode.equals("catmullrom"));
+        return new Frame(expr(pre), expr(post), mode.equals("catmullrom"));
     }
 
-    private static double finite(JsonElement element) {
-        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
-            throw new IllegalArgumentException("Expected numeric scalar value");
+    private static MolangExpression expr(JsonElement element) {
+        if (element == null || !element.isJsonPrimitive()) {
+            throw new IllegalArgumentException("Expected numeric or MoLang scalar value");
         }
-        double v = element.getAsDouble();
-        if (!Double.isFinite(v)) throw new IllegalArgumentException("Scalar value must be finite");
-        return v;
+        var prim = element.getAsJsonPrimitive();
+        if (prim.isNumber()) {
+            double v = prim.getAsDouble();
+            if (!Double.isFinite(v)) throw new IllegalArgumentException("Scalar value must be finite");
+            return MolangExpression.constant(v);
+        }
+        if (prim.isString()) {
+            String text = prim.getAsString();
+            if (text.isBlank()) throw new IllegalArgumentException("MoLang scalar expression must not be blank");
+            return MolangExpression.parse(text);
+        }
+        throw new IllegalArgumentException("Expected numeric or MoLang scalar value");
+    }
+
+    public boolean isDynamic() {
+        return dynamic;
     }
 
     public double endTime() {
@@ -99,27 +138,38 @@ public final class ScalarCurve {
     }
 
     public double sample(double time) {
+        return sample(time, dynamic ? MolangContext.atTime(time) : MolangContext.EMPTY);
+    }
+
+    public double sample(double time, MolangContext context) {
+        MolangContext ctx = dynamic ? (context != null ? context.withTime(time) : MolangContext.atTime(time)) : MolangContext.EMPTY;
         int idx = Arrays.binarySearch(times, time);
-        if (idx >= 0) return frames[idx].after;
+        if (idx >= 0) return frames[idx].after.evaluate(ctx);
         int next = -idx - 1;
-        if (next == 0) return frames[0].before;
-        if (next == times.length) return frames[next - 1].after;
+        if (next == 0) return frames[0].before.evaluate(ctx);
+        if (next == times.length) return frames[next - 1].after.evaluate(ctx);
         int prev = next - 1;
         Frame a = frames[prev];
         Frame b = frames[next];
         double f = (time - times[prev]) / (times[next] - times[prev]);
-        if (!b.spline) return a.after + (b.before - a.after) * f;
-        double p0 = prev > 0 ? frames[prev - 1].after : a.after;
-        double p3 = next + 1 < frames.length ? frames[next + 1].before : b.before;
+        double aAfter = a.after.evaluate(ctx);
+        double bBefore = b.before.evaluate(ctx);
+        if (!b.spline) return aAfter + (bBefore - aAfter) * f;
+        double p0 = prev > 0 ? frames[prev - 1].after.evaluate(ctx) : aAfter;
+        double p3 = next + 1 < frames.length ? frames[next + 1].before.evaluate(ctx) : bBefore;
         double t2 = f * f;
         double t3 = t2 * f;
-        return 0.5 * ((2.0 * a.after)
-                + (-p0 + b.before) * f
-                + (2.0 * p0 - 5.0 * a.after + 4.0 * b.before - p3) * t2
-                + (-p0 + 3.0 * a.after - 3.0 * b.before + p3) * t3);
+        return 0.5 * ((2.0 * aAfter)
+                + (-p0 + bBefore) * f
+                + (2.0 * p0 - 5.0 * aAfter + 4.0 * bBefore - p3) * t2
+                + (-p0 + 3.0 * aAfter - 3.0 * bBefore + p3) * t3);
     }
 
     public double sampleClamped01(double time) {
         return Math.max(0.0, Math.min(1.0, sample(time)));
+    }
+
+    public double sampleClamped01(double time, MolangContext context) {
+        return Math.max(0.0, Math.min(1.0, sample(time, context)));
     }
 }

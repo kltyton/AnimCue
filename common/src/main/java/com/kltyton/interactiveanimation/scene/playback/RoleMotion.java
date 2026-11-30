@@ -1,6 +1,7 @@
 package com.kltyton.interactiveanimation.scene.playback;
 
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import java.util.function.Supplier;
 import net.minecraft.world.phys.Vec3;
@@ -16,7 +17,13 @@ public final class RoleMotion {
     }
 
     public BoneTrack.Pose sample(BoneTrack track, double seconds) {
-        return pose(reference.get(), track == null ? BoneTrack.IDENTITY : track.sample(seconds));
+        return sample(track, seconds, null);
+    }
+
+    public BoneTrack.Pose sample(BoneTrack track, double seconds, MolangContext molangContext) {
+        BoneTrack.Pose sampled = track == null ? BoneTrack.IDENTITY
+                : (molangContext == null ? track.sample(seconds) : track.sample(seconds, molangContext));
+        return pose(reference.get(), sampled);
     }
 
     private BoneTrack.Pose pose(SceneSubject.Frame reference, BoneTrack.Pose root) {
