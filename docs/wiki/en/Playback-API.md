@@ -179,3 +179,13 @@ AnimationControls.register(MyModEntities.CUSTOM_BOSS.get(), (entity, controls) -
     };
 });
 ```
+
+---
+
+## Advanced Runtime & Ecosystem Extension APIs
+
+- **Dynamic Scene Matching (`SceneMatcher` / `InteractiveScenes.playMatched`)**: Automatically filters and scores candidate scenes (or registered JSON `match` blocks via `SceneMatcher.fromRegisteredAssets(...)`) using relative sector, distance, target proportions, and 3D terrain features.
+- **Priority Preemption, Smart Relocation & 3D Terrain (`PlaybackOptions`)**: Configure `.priority(ScenePriority.Config.preemptLower(ScenePriority.FINISHER))` for safe conflict preemption, `.smartRelocate(SpatialPlacementSolver.Options.DEFAULT)` for automatic wall-avoiding yaw/offset placement, and `.groundSnap(true)` for VoxelShape step-up and ground snapping.
+- **Zero-Latency Client Prediction & Rollback**: Start locally with `ClientScenes.predictLocal(...)` and pass the resulting `predictionId` to `PlaybackOptions.prediction(predictionId)` for seamless server promotion, or call `InteractiveScenes.rejectPrediction(player, predictionId)` to trigger smooth rollback.
+- **State Machine, Dynamic Roles & Virtual Props (`SceneHandle`)**: Supports `replaceRole`, `spawnProp`, `transferProp`, `releaseProp`, `pushInterruptState`, and `currentStateName`; clients report QTE inputs via `ClientScenes.reportInput(key, action)`.
+- **Universal Sockets & Zero-Reflection Ecosystem SPIs**: Register entity/item/block 6DoF sockets in `SocketRegistry`, combat adapters in `CombatBridgeRegistry`, and moving coordinate frames in `WorldFrameRegistry` (with built-in mod-guarded soft bridges for Epic Fight, Better Combat, TaCZ, Valkyrien Skies 2, Create, and Superb Warfare).

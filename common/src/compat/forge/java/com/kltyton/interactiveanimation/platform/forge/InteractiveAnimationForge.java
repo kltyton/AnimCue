@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.platform.forge;
 
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
 import com.kltyton.interactiveanimation.scene.playback.ServerScenes;
@@ -19,7 +20,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 
 @Mod("interactive_animation")
 public final class InteractiveAnimationForge {
-    private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
+    static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation("interactive_animation", "scene"), () -> "1",
             NetworkRegistry.acceptMissingOr("1"), NetworkRegistry.acceptMissingOr("1"));
 
@@ -27,6 +28,12 @@ public final class InteractiveAnimationForge {
         CHANNEL.messageBuilder(ScenePacket.class, 0, NetworkDirection.PLAY_TO_CLIENT)
                 .encoder(ScenePacket::write).decoder(ScenePacket::read)
                 .consumerMainThread((scene, context) -> InteractiveAnimationForgeClient.receive(scene)).add();
+        CHANNEL.messageBuilder(SceneClientPacket.class, 1, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(SceneClientPacket::write).decoder(SceneClientPacket::read)
+                .consumerMainThread((packet, context) -> {
+                    ServerPlayer sender = context.get().getSender();
+                    if (sender != null) ServerScenes.handleClientPacket(sender, packet);
+                }).add();
 
         ServerScenes.install(new SceneTransport() {
             @Override

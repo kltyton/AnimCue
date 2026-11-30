@@ -1,7 +1,10 @@
 package com.kltyton.interactiveanimation.platform.forge;
 
 import com.kltyton.interactiveanimation.client.compat.playeranim.LegacyPlayerCompat;
+import com.kltyton.interactiveanimation.client.input.SceneInputReporter;
 import com.kltyton.interactiveanimation.client.playback.ClientScenes;
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
+import com.kltyton.interactiveanimation.scene.network.SceneClientTransport;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
@@ -29,7 +32,21 @@ public final class InteractiveAnimationForgeClient {
     public static final class Resources {
         @SubscribeEvent
         public static void setup(FMLClientSetupEvent event) {
-            event.enqueueWork(LegacyPlayerCompat::initialize);
+            event.enqueueWork(() -> {
+                LegacyPlayerCompat.initialize();
+                SceneInputReporter.install(new SceneClientTransport() {
+                    @Override
+                    public boolean available() {
+                        var conn = Minecraft.getInstance().getConnection();
+                        return conn != null && InteractiveAnimationForge.CHANNEL.isRemotePresent(conn.getConnection());
+                    }
+
+                    @Override
+                    public void sendToServer(SceneClientPacket packet) {
+                        InteractiveAnimationForge.CHANNEL.sendToServer(packet);
+                    }
+                });
+            });
         }
 
         @SubscribeEvent

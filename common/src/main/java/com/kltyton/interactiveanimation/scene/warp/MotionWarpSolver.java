@@ -10,168 +10,204 @@ import java.util.function.Function;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Anchor-aligned root Motion Warping solver.
- * Adapts authored root trajectories dynamically to live target positions, body sizes, and initial offsets
- * without start-of-scene teleportation or foot-sliding during static beats.
+ * Anchor-aligned root Motion Warping solver with multi-sync-point spline segmentation
+ * and optional slope-pitch alignment.
  */
 public final class MotionWarpSolver {
     private static final int ARC_SAMPLES = 32;
     private static final double EPSILON = 1e-5;
 
-    private final List<PreparedWindow> windows;
-    private final BoneTrack.Pose initialWorldPose;
+    private final List<PreparedSegment> segments;
     private Vec3 carriedOffset = Vec3.ZERO;
     private double carriedYaw;
+    private double carriedPitch;
     private Vec3 lastOutputPos;
     private double lastSolveSeconds = Double.NaN;
-    private int activeWindowIndex = -1;
-    private Vec3 windowStartOffset = Vec3.ZERO;
-    private double windowStartYaw;
+    private int activeSegmentIndex = -1;
+    private Vec3 segmentStartOffset = Vec3.ZERO;
+    private double segmentStartYaw;
+    private double segmentStartPitch;
 
-    private record PreparedWindow(MotionWarp.Window spec, double[] arcProgress, double totalArcLength,
-                                  boolean startsAtSceneBegin) {}
+    private record PreparedSegment(MotionWarp.Window parent, double startSeconds, double endSeconds,
+                                   String targetAnchor, Vec3 extraOffset, boolean alignYaw, boolean alignPitchToSlope,
+                                   double[] arcProgress, double totalArcLength, boolean startsAtSceneBegin) {}
 
     public MotionWarpSolver(List<MotionWarp.Window> windows, BoneTrack.Pose initialWorldPose,
                             DoubleFunction<BoneTrack.Pose> authoredSampler) {
-        this.initialWorldPose = initialWorldPose;
         this.lastOutputPos = initialWorldPose != null ? initialWorldPose.position() : null;
         var sorted = new ArrayList<>(windows == null ? List.<MotionWarp.Window>of() : windows);
         sorted.sort(Comparator.comparingDouble(MotionWarp.Window::startSeconds));
-        this.windows = new ArrayList<>(sorted.size());
+        this.segments = new ArrayList<>();
+
         for (MotionWarp.Window window : sorted) {
-            double[] table = new double[ARC_SAMPLES + 1];
-            double total = 0.0;
-            if (authoredSampler != null) {
-                Vec3 prev = authoredSampler.apply(window.startSeconds()).position();
-                for (int i = 1; i <= ARC_SAMPLES; i++) {
-                    double frac = (double) i / ARC_SAMPLES;
-                    double t = window.startSeconds() + (window.endSeconds() - window.startSeconds()) * frac;
-                    Vec3 cur = authoredSampler.apply(t).position();
-                    Vec3 diff = window.axes().filter(cur.subtract(prev));
-                    total += diff.length();
-                    table[i] = total;
-                    prev = cur;
-                }
-                if (total > EPSILON) {
-                    for (int i = 1; i <= ARC_SAMPLES; i++) table[i] /= total;
-                }
-            }
-            this.windows.add(new PreparedWindow(window, table, total, window.startSeconds() <= EPSILON));
+            expandWindow(window, authoredSampler);
         }
-        if (initialWorldPose != null && authoredSampler != null && !this.windows.isEmpty()
-                && this.windows.get(0).startsAtSceneBegin()
-                && this.windows.get(0).spec().mode() == MotionWarp.Mode.HYBRID_APPROACH) {
+
+        if (initialWorldPose != null && authoredSampler != null && !this.segments.isEmpty()
+                && this.segments.get(0).startsAtSceneBegin()
+                && this.segments.get(0).parent().mode() == MotionWarp.Mode.HYBRID_APPROACH) {
             BoneTrack.Pose authStart = authoredSampler.apply(0.0);
-            MotionWarp.Window first = this.windows.get(0).spec();
-            carriedOffset = first.axes().filter(initialWorldPose.position().subtract(authStart.position()));
-            if (first.warpYaw()) {
+            PreparedSegment first = this.segments.get(0);
+            carriedOffset = first.parent().axes().filter(initialWorldPose.position().subtract(authStart.position()));
+            if (first.alignYaw()) {
                 carriedYaw = wrapDegrees(initialWorldPose.rotation().y - authStart.rotation().y);
             }
         }
     }
 
+    private void expandWindow(MotionWarp.Window window, DoubleFunction<BoneTrack.Pose> authoredSampler) {
+        if (window.syncPoints().isEmpty()) {
+            segments.add(prepareSegment(window, window.startSeconds(), window.endSeconds(),
+                    window.targetAnchor(), Vec3.ZERO, window.warpYaw(), window.alignToSlope(), authoredSampler));
+            return;
+        }
+        var points = new ArrayList<>(window.syncPoints());
+        points.sort(Comparator.comparingDouble(MotionWarp.SyncPoint::timeSeconds));
+        double cursor = window.startSeconds();
+        for (MotionWarp.SyncPoint sp : points) {
+            if (sp.timeSeconds() <= cursor + EPSILON) continue;
+            if (sp.timeSeconds() > window.endSeconds() + EPSILON) break;
+            segments.add(prepareSegment(window, cursor, sp.timeSeconds(),
+                    sp.targetAnchor(), sp.offset(),
+                    window.warpYaw() && sp.alignYaw(),
+                    window.alignToSlope() || sp.alignPitchToSlope(),
+                    authoredSampler));
+            cursor = sp.timeSeconds();
+        }
+        if (window.endSeconds() - cursor > EPSILON) {
+            segments.add(prepareSegment(window, cursor, window.endSeconds(),
+                    window.targetAnchor(), Vec3.ZERO, window.warpYaw(), window.alignToSlope(), authoredSampler));
+        }
+    }
+
+    private static PreparedSegment prepareSegment(MotionWarp.Window parent, double start, double end,
+                                                  String anchor, Vec3 extraOffset, boolean alignYaw,
+                                                  boolean alignPitch, DoubleFunction<BoneTrack.Pose> authoredSampler) {
+        double[] table = new double[ARC_SAMPLES + 1];
+        double total = 0.0;
+        if (authoredSampler != null) {
+            Vec3 prev = authoredSampler.apply(start).position();
+            for (int i = 1; i <= ARC_SAMPLES; i++) {
+                double frac = (double) i / ARC_SAMPLES;
+                double t = start + (end - start) * frac;
+                Vec3 cur = authoredSampler.apply(t).position();
+                Vec3 diff = parent.axes().filter(cur.subtract(prev));
+                total += diff.length();
+                table[i] = total;
+                prev = cur;
+            }
+            if (total > EPSILON) {
+                for (int i = 1; i <= ARC_SAMPLES; i++) table[i] /= total;
+            }
+        }
+        return new PreparedSegment(parent, start, end, anchor, extraOffset == null ? Vec3.ZERO : extraOffset,
+                alignYaw, alignPitch, table, total, start <= EPSILON);
+    }
+
     public boolean hasWindows() {
-        return !windows.isEmpty();
+        return !segments.isEmpty();
+    }
+
+    public int segmentCount() {
+        return segments.size();
     }
 
     public MotionWarp.CollisionPolicy activeCollisionPolicy(double seconds) {
-        for (PreparedWindow w : windows) {
-            if (seconds >= w.spec().startSeconds() - EPSILON && seconds <= w.spec().endSeconds() + EPSILON) {
-                return w.spec().collisionPolicy();
+        for (PreparedSegment s : segments) {
+            if (seconds >= s.startSeconds() - EPSILON && seconds <= s.endSeconds() + EPSILON) {
+                return s.parent().collisionPolicy();
             }
         }
         return MotionWarp.CollisionPolicy.IGNORE;
     }
 
-    /**
-     * Solves the warped world-space root pose at {@code seconds}.
-     *
-     * @param seconds        current scene time in seconds
-     * @param authoredSampler samples the unwarped world-space root pose at any timestamp {@code t}
-     * @param targetLookup   resolves the live {@link MotionWarp.Target} by anchor id
-     */
     public BoneTrack.Pose solve(double seconds, DoubleFunction<BoneTrack.Pose> authoredSampler,
                                 Function<String, MotionWarp.Target> targetLookup) {
         BoneTrack.Pose authored = authoredSampler.apply(seconds);
-        if (windows.isEmpty()) {
+        if (segments.isEmpty()) {
             lastOutputPos = authored.position();
             lastSolveSeconds = seconds;
             return authored;
         }
 
-        double dtTicks = Double.isNaN(lastSolveSeconds) ? 1.0 : Math.max(1.0, Math.abs(seconds - lastSolveSeconds) * 20.0);
+        double dtTicks = Double.isNaN(lastSolveSeconds)
+                ? Math.max(1.0, seconds * 20.0)
+                : Math.max(1.0, Math.abs(seconds - lastSolveSeconds) * 20.0);
 
-        // Advance any completed windows whose end time has passed so carriedOffset/carriedYaw stay continuous.
-        for (int i = 0; i < windows.size(); i++) {
-            PreparedWindow pw = windows.get(i);
-            MotionWarp.Window w = pw.spec();
-            if (seconds < w.startSeconds() - EPSILON) {
+        for (int i = 0; i < segments.size(); i++) {
+            PreparedSegment seg = segments.get(i);
+            if (seconds < seg.startSeconds() - EPSILON) {
                 break;
             }
-            if (seconds <= w.endSeconds() + EPSILON) {
-                if (activeWindowIndex != i) {
-                    activeWindowIndex = i;
-                    windowStartOffset = carriedOffset;
-                    windowStartYaw = carriedYaw;
+            if (seconds <= seg.endSeconds() + EPSILON) {
+                if (activeSegmentIndex != i) {
+                    activeSegmentIndex = i;
+                    segmentStartOffset = carriedOffset;
+                    segmentStartYaw = carriedYaw;
+                    segmentStartPitch = carriedPitch;
                 }
-                BoneTrack.Pose solved = evaluateWindow(pw, seconds, authored, authoredSampler, targetLookup);
-                solved = applyStepLimit(solved, w.maxStepPerTick() * dtTicks);
+                BoneTrack.Pose solved = evaluateSegment(seg, seconds, authored, authoredSampler, targetLookup);
+                solved = applyStepLimit(solved, seg.parent().maxStepPerTick() * dtTicks);
                 lastOutputPos = solved.position();
                 lastSolveSeconds = seconds;
-                if (seconds >= w.endSeconds() - EPSILON) {
+                if (seconds >= seg.endSeconds() - EPSILON) {
                     carriedOffset = solved.position().subtract(authored.position());
                     carriedYaw = wrapDegrees(solved.rotation().y - authored.rotation().y);
+                    carriedPitch = wrapDegrees(solved.rotation().x - authored.rotation().x);
                 }
                 return solved;
-            } else if (i >= activeWindowIndex) {
-                // Window finished between ticks: lock in its terminal offset cleanly.
-                if (activeWindowIndex != i) {
-                    activeWindowIndex = i;
-                    windowStartOffset = carriedOffset;
-                    windowStartYaw = carriedYaw;
+            } else if (i >= activeSegmentIndex) {
+                if (activeSegmentIndex != i) {
+                    activeSegmentIndex = i;
+                    segmentStartOffset = carriedOffset;
+                    segmentStartYaw = carriedYaw;
+                    segmentStartPitch = carriedPitch;
                 }
-                BoneTrack.Pose authEnd = authoredSampler.apply(w.endSeconds());
-                BoneTrack.Pose solvedEnd = evaluateWindow(pw, w.endSeconds(), authEnd, authoredSampler, targetLookup);
+                BoneTrack.Pose authEnd = authoredSampler.apply(seg.endSeconds());
+                BoneTrack.Pose solvedEnd = evaluateSegment(seg, seg.endSeconds(), authEnd, authoredSampler, targetLookup);
                 carriedOffset = solvedEnd.position().subtract(authEnd.position());
                 carriedYaw = wrapDegrees(solvedEnd.rotation().y - authEnd.rotation().y);
-                activeWindowIndex = i + 1;
+                carriedPitch = wrapDegrees(solvedEnd.rotation().x - authEnd.rotation().x);
+                activeSegmentIndex = i + 1;
             }
         }
 
         Vec3 finalPos = authored.position().add(carriedOffset);
-        Vec3 finalRot = authored.rotation().add(0.0, carriedYaw, 0.0);
+        Vec3 finalRot = authored.rotation().add(carriedPitch, carriedYaw, 0.0);
         lastOutputPos = finalPos;
         lastSolveSeconds = seconds;
         return new BoneTrack.Pose(finalPos, finalRot, authored.scale());
     }
 
-    private BoneTrack.Pose evaluateWindow(PreparedWindow pw, double seconds, BoneTrack.Pose authoredNow,
-                                          DoubleFunction<BoneTrack.Pose> authoredSampler,
-                                          Function<String, MotionWarp.Target> targetLookup) {
-        MotionWarp.Window w = pw.spec();
-        MotionWarp.Target target = targetLookup == null ? null : targetLookup.apply(w.targetAnchor());
+    private BoneTrack.Pose evaluateSegment(PreparedSegment seg, double seconds, BoneTrack.Pose authoredNow,
+                                           DoubleFunction<BoneTrack.Pose> authoredSampler,
+                                           Function<String, MotionWarp.Target> targetLookup) {
+        MotionWarp.Window w = seg.parent();
+        MotionWarp.Target target = targetLookup == null ? null : targetLookup.apply(seg.targetAnchor());
         if (target == null) {
-            return new BoneTrack.Pose(authoredNow.position().add(windowStartOffset),
-                    authoredNow.rotation().add(0.0, windowStartYaw, 0.0), authoredNow.scale());
+            return new BoneTrack.Pose(authoredNow.position().add(segmentStartOffset),
+                    authoredNow.rotation().add(segmentStartPitch, segmentStartYaw, 0.0), authoredNow.scale());
         }
 
-        double rawT = Math.max(0.0, Math.min(1.0, (seconds - w.startSeconds()) / (w.endSeconds() - w.startSeconds())));
-        double alpha = computeProgress(pw, rawT);
+        double span = Math.max(EPSILON, seg.endSeconds() - seg.startSeconds());
+        double rawT = Math.max(0.0, Math.min(1.0, (seconds - seg.startSeconds()) / span));
+        double alpha = computeProgress(seg, rawT);
 
-        BoneTrack.Pose authStart = authoredSampler.apply(w.startSeconds());
-        BoneTrack.Pose authEnd = authoredSampler.apply(w.endSeconds());
+        BoneTrack.Pose authStart = authoredSampler.apply(seg.startSeconds());
+        BoneTrack.Pose authEnd = authoredSampler.apply(seg.endSeconds());
+        Vec3 desiredWorldTarget = target.position().add(seg.extraOffset());
 
-        Vec3 endDeltaRaw = w.axes().filter(target.position().subtract(authEnd.position()));
+        Vec3 endDeltaRaw = w.axes().filter(desiredWorldTarget.subtract(authEnd.position()));
         Vec3 endDelta = clampMagnitude(endDeltaRaw, w.maxDistance());
 
         Vec3 warpedPos;
         switch (w.mode()) {
             case SKEW_ADDITIVE -> {
-                Vec3 offset = windowStartOffset.lerp(endDelta, alpha);
+                Vec3 offset = segmentStartOffset.lerp(endDelta, alpha);
                 warpedPos = authoredNow.position().add(offset);
             }
             case SCALE_ROOT_MOTION -> {
-                Vec3 startPos = authStart.position().add(windowStartOffset);
+                Vec3 startPos = authStart.position().add(segmentStartOffset);
                 Vec3 endPos = authEnd.position().add(endDelta);
                 Vec3 authDisp = w.axes().filter(authEnd.position().subtract(authStart.position()));
                 Vec3 desiredDisp = w.axes().filter(endPos.subtract(startPos));
@@ -187,14 +223,11 @@ public final class MotionWarpSolver {
                     Vec3 lateralResidual = w.axes().filter(endPos.subtract(scaledEnd));
                     warpedPos = baseScaled.add(lateralResidual.scale(alpha));
                 } else {
-                    Vec3 offset = windowStartOffset.lerp(endDelta, alpha);
-                    warpedPos = authoredNow.position().add(offset);
+                    warpedPos = authoredNow.position().add(segmentStartOffset.lerp(endDelta, alpha));
                 }
             }
             case HYBRID_APPROACH -> {
-                // Starts seamlessly at actual startPos (zero start teleport), scales forward reach along authored
-                // displacement curve to preserve lunge/jump velocity, and converges cleanly onto endPos at alpha=1.
-                Vec3 startPos = authStart.position().add(windowStartOffset);
+                Vec3 startPos = authStart.position().add(segmentStartOffset);
                 Vec3 endPos = authEnd.position().add(endDelta);
                 Vec3 authDisp = w.axes().filter(authEnd.position().subtract(authStart.position()));
                 Vec3 nowDisp = w.axes().filter(authoredNow.position().subtract(authStart.position()));
@@ -207,39 +240,42 @@ public final class MotionWarpSolver {
                     double desiredLen = desiredDisp.length();
                     double scale = clamp(desiredLen / authLen, w.minScale(), w.maxScale());
                     Vec3 desiredDir = desiredLen > EPSILON ? desiredDisp.scale(1.0 / desiredLen) : authDir;
-                    // Rotate forward displacement toward target direction while preserving authored curve profile.
                     Vec3 shapedDisp = desiredDir.scale(forwardAuth * scale).add(lateralAuth);
                     Vec3 otherAxes = authoredNow.position().subtract(authStart.position()).subtract(nowDisp);
                     Vec3 candidate = startPos.add(shapedDisp).add(otherAxes);
-                    // Distribute any clamped-scale remainder smoothly by alpha so alpha=1 hits exact target (within maxDistance).
                     Vec3 candidateEnd = startPos.add(desiredDir.scale(authLen * scale));
                     Vec3 residual = w.axes().filter(endPos.subtract(candidateEnd));
                     warpedPos = candidate.add(residual.scale(alpha));
                 } else {
-                    Vec3 offset = windowStartOffset.lerp(endDelta, alpha);
-                    warpedPos = authoredNow.position().add(offset);
+                    warpedPos = authoredNow.position().add(segmentStartOffset.lerp(endDelta, alpha));
                 }
             }
-            default -> warpedPos = authoredNow.position().add(windowStartOffset.lerp(endDelta, alpha));
+            default -> warpedPos = authoredNow.position().add(segmentStartOffset.lerp(endDelta, alpha));
         }
 
-        double yawOffset = windowStartYaw;
-        if (w.warpYaw() && target.hasYaw()) {
+        double yawOffset = segmentStartYaw;
+        if (seg.alignYaw() && target.hasYaw()) {
             double endYawDelta = wrapDegrees(target.yaw() - authEnd.rotation().y);
-            double deltaYaw = wrapDegrees(endYawDelta - windowStartYaw);
-            yawOffset = windowStartYaw + deltaYaw * alpha;
+            double deltaYaw = wrapDegrees(endYawDelta - segmentStartYaw);
+            yawOffset = segmentStartYaw + deltaYaw * alpha;
         }
-        return new BoneTrack.Pose(warpedPos, authoredNow.rotation().add(0.0, yawOffset, 0.0), authoredNow.scale());
+        double pitchOffset = segmentStartPitch;
+        if (seg.alignPitchToSlope() && target.hasPitch()) {
+            double endPitchDelta = clamp(wrapDegrees(target.pitch() - authEnd.rotation().x), -45.0, 45.0);
+            double deltaPitch = wrapDegrees(endPitchDelta - segmentStartPitch);
+            pitchOffset = segmentStartPitch + deltaPitch * alpha;
+        }
+        return new BoneTrack.Pose(warpedPos, authoredNow.rotation().add(pitchOffset, yawOffset, 0.0), authoredNow.scale());
     }
 
-    private double computeProgress(PreparedWindow pw, double rawT) {
-        MotionWarp.Window w = pw.spec();
-        if (w.arcLengthWeighted() && pw.totalArcLength() > EPSILON) {
+    private double computeProgress(PreparedSegment seg, double rawT) {
+        MotionWarp.Window w = seg.parent();
+        if (w.arcLengthWeighted() && seg.totalArcLength() > EPSILON) {
             double scaled = rawT * ARC_SAMPLES;
             int idx = Math.min(ARC_SAMPLES - 1, Math.max(0, (int) Math.floor(scaled)));
             double frac = scaled - idx;
-            double a = pw.arcProgress()[idx];
-            double b = pw.arcProgress()[idx + 1];
+            double a = seg.arcProgress()[idx];
+            double b = seg.arcProgress()[idx + 1];
             return a + (b - a) * frac;
         }
         return w.easing().evaluate(rawT);

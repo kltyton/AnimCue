@@ -32,4 +32,19 @@ public final class SceneCollision {
         var box = entity.getBoundingBox().move(position.subtract(entity.position()));
         return entity.level().noCollision(entity, box);
     }
+
+    /** Resolves movement with automatic step-up across slabs/stairs and optional ground snap. */
+    public static Vec3 resolveStepAndSlide(Entity entity, Vec3 from, Vec3 to,
+                                           double maxStepUp, double maxStepDown, boolean snapToGround) {
+        if (entity == null || entity.level() == null) return to;
+        return com.kltyton.interactiveanimation.scene.terrain.TerrainSensor.resolveStepAndSlide(
+                entity.level(), entity, from, to, maxStepUp, maxStepDown, snapToGround);
+    }
+
+    /** Resolves movement with local left/right obstacle detouring when blocked. */
+    public static Vec3 resolveDetour(Entity entity, Vec3 from, Vec3 to, double maxStepUp) {
+        if (entity == null || entity.level() == null) return to;
+        return com.kltyton.interactiveanimation.scene.terrain.TerrainSensor.resolveDetour(
+                entity.level(), entity, from, to, maxStepUp);
+    }
 }

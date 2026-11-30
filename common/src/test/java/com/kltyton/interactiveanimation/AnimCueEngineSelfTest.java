@@ -6,14 +6,24 @@ import com.kltyton.interactiveanimation.api.PlaybackOptions;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneMatcher;
+import com.kltyton.interactiveanimation.api.ScenePriority;
+import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
+import com.kltyton.interactiveanimation.api.SceneSocket;
+import com.kltyton.interactiveanimation.api.SceneStateMachine;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
+import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
 import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
 import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
+import com.kltyton.interactiveanimation.client.network.ClientPredictionManager;
 import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator;
 import com.kltyton.interactiveanimation.client.network.PoseErrorSmoother;
 import com.kltyton.interactiveanimation.client.network.PoseHistoryBuffer;
+import com.kltyton.interactiveanimation.mixin.SceneMixinPlugin;
 import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
+import com.kltyton.interactiveanimation.scene.compat.ecosystem.BetterCombatAttackTracker;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.ScalarCurve;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
@@ -21,6 +31,7 @@ import com.kltyton.interactiveanimation.scene.asset.SceneReader;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import com.kltyton.interactiveanimation.scene.blend.PoseSnapshot;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.fsm.SceneStateMachineRuntime;
 import com.kltyton.interactiveanimation.scene.ik.AimIkSolver;
 import com.kltyton.interactiveanimation.scene.ik.FabrikSolver;
 import com.kltyton.interactiveanimation.scene.ik.IkMath;
@@ -28,12 +39,18 @@ import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.kltyton.interactiveanimation.scene.ik.TwoBoneIkSolver;
 import com.kltyton.interactiveanimation.scene.ik.VirtualBendLimbSolver;
 import com.kltyton.interactiveanimation.scene.network.NetworkLatencyTracker;
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
+import com.kltyton.interactiveanimation.scene.playback.SpatialPlacementSolver;
+import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.recovery.SafePositionResolver;
 import com.kltyton.interactiveanimation.scene.recovery.SceneRecoveryGuard;
+import com.kltyton.interactiveanimation.scene.terrain.TerrainProfile;
 import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
 import io.netty.buffer.Unpooled;
 import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +76,12 @@ public final class AnimCueEngineSelfTest {
         testSceneExceptionRecovery();
         testNetworkLatencyCompensationAndPacketV2();
         testSceneBranchingAndBlending();
+        testMultiSyncPointWarpingPriorityAndSpatialRelocate();
+        testProtocolV3AndClientPredictionRollback();
+        testDynamicSceneMatcherAndEnvironmentScoring();
+        testSceneStateMachineLoopQteAndInterruptStack();
+        testUniversalSocketsPropsAndEcosystemSpi();
+        testAdaptiveCombatSuiteExampleParsing();
         System.out.println("ALL_TESTS_PASSED count=" + passed);
     }
 
@@ -525,6 +548,339 @@ public final class AnimCueEngineSelfTest {
         double midDeg = BlendEvaluator.lerpAngleDeg(350.0, 10.0, 0.5);
         assertNear(0.0, MotionWarpSolver.wrapDegrees(midDeg), 1e-4, "Shortest-arc degree interpolation across 360/0 seam");
         pass("SceneBranchingAndBlending");
+    }
+
+    private static void testMultiSyncPointWarpingPriorityAndSpatialRelocate() {
+        // 1. Multi-sync-point Motion Warping + slope pitch alignment
+        var sp1 = new MotionWarp.SyncPoint(0.5, "mid_step", Vec3.ZERO, true, true);
+        var window = MotionWarp.Window.hybridApproach("multi", 0.0, 1.0, "final_seat", MotionWarp.AxisMask.XYZ, true)
+                .withSyncPoints(List.of(sp1))
+                .withSlopeAlignment(true);
+        var solver = new MotionWarpSolver(
+                List.of(window),
+                new BoneTrack.Pose(new Vec3(0, 0, 0), Vec3.ZERO, BoneTrack.UNIT_SCALE),
+                t -> new BoneTrack.Pose(new Vec3(0, 0, t * 2.0), Vec3.ZERO, BoneTrack.UNIT_SCALE));
+        assertTrue(solver.segmentCount() == 2, "Window with 1 interior sync point must split into 2 segments");
+        var targets = Map.of(
+                "mid_step", MotionWarp.Target.at(new Vec3(0, 0.5, 1.5), 45.0F, 12.0F),
+                "final_seat", MotionWarp.Target.at(new Vec3(1.0, 1.0, 3.0), 90.0F, 0.0F));
+        BoneTrack.Pose pMid = solver.solve(0.5, t -> new BoneTrack.Pose(new Vec3(0, 0, t * 2.0), Vec3.ZERO, BoneTrack.UNIT_SCALE), targets::get);
+        assertNear(1.5, pMid.position().z, 1e-2, "Mid sync point Z must align");
+        assertNear(12.0, pMid.rotation().x, 1e-2, "Mid sync point slope pitch must align");
+        BoneTrack.Pose pEnd = solver.solve(1.0, t -> new BoneTrack.Pose(new Vec3(0, 0, t * 2.0), Vec3.ZERO, BoneTrack.UNIT_SCALE), targets::get);
+        assertNear(3.0, pEnd.position().z, 0.25, "End sync point Z must converge");
+
+        // 2. ScenePriority preemption checks
+        assertTrue(!ScenePriority.Config.DEFAULT.canPreempt(ScenePriority.BACKGROUND), "Default REJECT must not preempt");
+        assertTrue(ScenePriority.Config.preemptLower(ScenePriority.FINISHER).canPreempt(ScenePriority.COMBAT), "FINISHER preempts COMBAT");
+        assertTrue(!ScenePriority.Config.preemptLower(ScenePriority.COMBAT).canPreempt(ScenePriority.COMBAT), "PREEMPT_LOWER does not preempt equal");
+        assertTrue(ScenePriority.Config.preemptEqualOrLower(ScenePriority.COMBAT).canPreempt(ScenePriority.COMBAT), "PREEMPT_EQUAL_OR_LOWER preempts equal");
+
+        // 3. SpatialPlacementSolver auto-rotates scene away from wall at z > 0.5
+        var fp = List.of(new SpatialPlacementSolver.ParticipantFootprint(null, new Vec3(0, 0, 1.0)));
+        var rel = SpatialPlacementSolver.solve(Vec3.ZERO, 0.0F, fp, SpatialPlacementSolver.Options.DEFAULT,
+                (e, pos) -> pos.z <= 0.5);
+        assertTrue(rel.relocated() && rel.clear(), "SpatialPlacementSolver must rotate scene clear of wall");
+        assertTrue(Math.abs(rel.yaw()) > 15.0F, "Scene must rotate away from blocked forward wall");
+        pass("MultiSyncPointWarpingPriorityAndSpatialRelocate");
+    }
+
+    private static void testProtocolV3AndClientPredictionRollback() {
+        UUID sid = UUID.randomUUID();
+        UUID predId = UUID.randomUUID();
+        var start = new ScenePacket.Start(new SceneId("m:a.json", "anim.a"), 10, true,
+                PlaybackOptions.CameraMode.AUTO, true, false, false,
+                List.of(new ScenePacket.Role(7, null, null, true, Map.of())),
+                SceneBlend.Config.NONE, 1.0, 40, predId);
+        var frame = new ScenePacket.Frame(0.1, false,
+                List.of(BoneTrack.IDENTITY), 1, 100L, (short) 25, 1.0F, 0L);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        new ScenePacket(sid, start, frame).write(buf);
+        ScenePacket decoded = ScenePacket.read(buf);
+        assertTrue(predId.equals(decoded.start().predictionId()), "Protocol v3 START must preserve predictionId");
+
+        // Reject prediction & role/prop mutation wire round-trip
+        var rejBuf = new FriendlyByteBuf(Unpooled.buffer());
+        ScenePacket.rejectPrediction(predId).write(rejBuf);
+        assertTrue(predId.equals(ScenePacket.read(rejBuf).rejectedPredictionId()), "REJECT_PREDICTION round-trip");
+
+        var roleBuf = new FriendlyByteBuf(Unpooled.buffer());
+        ScenePacket.mutateRole(sid, new ScenePacket.RoleMutation("victim",
+                new ScenePacket.Role(99, null, null, true, Map.of("head", "head")))).write(roleBuf);
+        ScenePacket decodedRole = ScenePacket.read(roleBuf);
+        assertTrue(decodedRole.roleMutation() != null && decodedRole.roleMutation().replacement().entityId() == 99, "MUTATE_ROLE round-trip");
+
+        // C2S SceneClientPacket round-trip
+        var c2sBuf = new FriendlyByteBuf(Unpooled.buffer());
+        SceneClientPacket.input(sid, "struggle", SceneClientPacket.InputAction.MASH, 42).write(c2sBuf);
+        SceneClientPacket c2s = SceneClientPacket.read(c2sBuf);
+        assertTrue(c2s.type() == SceneClientPacket.Type.INPUT_EVENT && "struggle".equals(c2s.inputKey()) && c2s.clientTick() == 42, "C2S input round-trip");
+
+        // ClientPredictionManager confirm & timeout rollback
+        var pm = new ClientPredictionManager();
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        pm.register(p1, p1, 4, 0.15);
+        pm.register(p2, p2, 2, 0.15);
+        assertTrue(pm.confirm(p1) != null && !pm.isPending(p1), "Prediction confirm must consume entry");
+        assertTrue(pm.tickAndCollectExpired().isEmpty(), "Tick 1 must not expire timeout=2");
+        var expired = pm.tickAndCollectExpired();
+        assertTrue(expired.size() == 1 && expired.get(0).predictionId().equals(p2), "Tick 2 must expire p2 for rollback");
+        pass("ProtocolV3AndClientPredictionRollback");
+    }
+
+    private static void testDynamicSceneMatcherAndEnvironmentScoring() {
+        var backStab = SceneMatcher.Candidate.of(
+                new SceneId("m:c.json", "anim.backstab"),
+                SceneMatcher.Criteria.ANY.withSector(SceneMatcher.RelativeSector.BACK)
+                        .withDistance(0.3, 2.5)
+                        .requireEnvironment(SceneMatcher.EnvironmentTag.WALL_BEHIND_TARGET),
+                10, 1.0);
+        var frontGrab = SceneMatcher.Candidate.of(
+                new SceneId("m:c.json", "anim.front_grab"),
+                SceneMatcher.Criteria.ANY.withSector(SceneMatcher.RelativeSector.FRONT).withDistance(0.3, 2.5),
+                5, 1.0);
+        var fallbackAny = SceneMatcher.Candidate.of(new SceneId("m:c.json", "anim.any"), SceneMatcher.Criteria.ANY, 0, 1.0);
+
+        // Actor stands behind target (target faces +Z yaw=0, actor at z=-1.2 -> BACK), target has wall behind at 0.8 blocks.
+        var targetTerrainWall = new TerrainProfile(64, true, new Vec3(0, 1, 0), 0, 10, 0.8, 0, 10, false, false, false);
+        var ctxBackWall = new SceneMatcher.Context(null, null, "minecraft:zombie",
+                new Vec3(0, 64, -1.2), 0.0F, new Vec3(0, 64, 0), 0.0F,
+                TargetAnchor.TargetMetrics.UNIT, TargetAnchor.TargetMetrics.UNIT,
+                TerrainProfile.FLAT_OPEN, targetTerrainWall);
+        var selected = SceneMatcher.select(ctxBackWall, List.of(frontGrab, fallbackAny, backStab));
+        assertTrue(selected.isPresent() && selected.get().sceneId().animation().equals("anim.backstab"),
+                "Dynamic matcher must select backstab when behind target against a wall");
+        assertTrue(selected.get().environment().contains(SceneMatcher.EnvironmentTag.WALL_BEHIND_TARGET), "Environment tag detected");
+        pass("DynamicSceneMatcherAndEnvironmentScoring");
+    }
+
+    private static void testSceneStateMachineLoopQteAndInterruptStack() {
+        var sGrab = new SceneStateMachine.StateNode("grab", new SceneId("m:f.json", "grab"),
+                SceneStateMachine.PlaybackMode.ONCE, 0, 0, List.of(),
+                List.of(new SceneStateMachine.Transition(SceneStateMachine.TransitionTrigger.ON_END, "", 0, 0, "",
+                        "struggle", 0.1, SceneBlend.Curve.SMOOTHSTEP, false, false)));
+        var qte = new SceneStateMachine.QteWindow("q1", "struggle", SceneStateMachine.QteMode.MASH_COUNT,
+                0.1, 0.9, 3.0, "escaped", "finisher", 0.15, SceneBlend.Curve.SMOOTHSTEP);
+        var sStruggle = new SceneStateMachine.StateNode("struggle", new SceneId("m:f.json", "struggle"),
+                SceneStateMachine.PlaybackMode.LOOPING, 3, 5.0, List.of(qte), List.of());
+        var sHit = new SceneStateMachine.StateNode("interrupt_hit", new SceneId("m:f.json", "hit"),
+                SceneStateMachine.PlaybackMode.ONCE, 0, 0, List.of(), List.of());
+        var sEscaped = new SceneStateMachine.StateNode("escaped", new SceneId("m:f.json", "escaped"),
+                SceneStateMachine.PlaybackMode.ONCE, 0, 0, List.of(), List.of());
+        var sFinisher = new SceneStateMachine.StateNode("finisher", new SceneId("m:f.json", "finisher"),
+                SceneStateMachine.PlaybackMode.ONCE, 0, 0, List.of(), List.of());
+        var def = new SceneStateMachine.Definition("grab", Map.of(
+                "grab", sGrab, "struggle", sStruggle, "interrupt_hit", sHit, "escaped", sEscaped, "finisher", sFinisher));
+
+        var rt = new SceneStateMachineRuntime(def);
+        var d1 = rt.onClipEnd(1.0, null, Map.of());
+        assertTrue(d1.action() == SceneStateMachineRuntime.ActionType.TRANSITION && "struggle".equals(rt.currentState().name()),
+                "grab -> struggle transition");
+
+        // Push interrupt sub-state, finish it, verify automatic pop back to struggle!
+        var dPush = rt.pushInterruptState("interrupt_hit", 0.1, SceneBlend.Curve.LINEAR);
+        assertTrue(dPush.action() == SceneStateMachineRuntime.ActionType.TRANSITION && rt.stackDepth() == 1, "Push interrupt state");
+        var dPop = rt.onClipEnd(0.4, null, Map.of());
+        assertTrue(dPop.action() == SceneStateMachineRuntime.ActionType.TRANSITION && "struggle".equals(rt.currentState().name()) && rt.stackDepth() == 0,
+                "Interrupt sub-state must auto-pop back to struggle");
+
+        // Mash 3 times inside QTE window -> escaped!
+        assertTrue(rt.onClientInput("struggle", SceneClientPacket.InputAction.MASH, 0.3).action() == SceneStateMachineRuntime.ActionType.CONTINUE, "Mash 1");
+        assertTrue(rt.onClientInput("struggle", SceneClientPacket.InputAction.MASH, 0.4).action() == SceneStateMachineRuntime.ActionType.CONTINUE, "Mash 2");
+        var dQte = rt.onClientInput("struggle", SceneClientPacket.InputAction.MASH, 0.5);
+        assertTrue(dQte.action() == SceneStateMachineRuntime.ActionType.TRANSITION && dQte.qteSucceeded()
+                && "escaped".equals(rt.currentState().name()), "Mash 3 must succeed QTE and switch to escaped");
+        pass("SceneStateMachineLoopQteAndInterruptStack");
+    }
+
+    private static void testUniversalSocketsPropsAndEcosystemSpi() {
+        // 1. 6DoF Socket composition & slerp interpolation
+        var base = new SceneSocket.Transform(new Vec3(10, 64, 10), new Quaternionf().rotationY((float) Math.toRadians(90)), new Vec3(1, 0, 0));
+        var composed = base.composeLocal(new Vec3(0, 0, 1), Vec3.ZERO);
+        assertNear(11.0, composed.position().x, 1e-4, "Socket local +Z rotated 90 deg Y must point +X");
+
+        // 2. ScenePropManager spawn, smooth transfer, and release
+        var pm = new ScenePropManager();
+        var spec = new SceneProp.Spec("key", null, null, "attacker", "right_hand", Vec3.ZERO, Vec3.ZERO, new Vec3(1, 1, 1));
+        pm.spawn(spec);
+        var sockA = new SceneSocket.Transform(new Vec3(0, 0, 0), new Quaternionf(), new Vec3(0, 0, 1));
+        var sockB = new SceneSocket.Transform(new Vec3(2, 0, 0), new Quaternionf(), new Vec3(0, 0, 1));
+        pm.transfer(new SceneProp.Transfer("key", "victim", "left_hand", 0.4), 1.0,
+                (role, s) -> "attacker".equals(role) ? sockA : sockB);
+        SceneSocket.Transform mid = pm.get("key").evaluateWorldTransform(1.2,
+                (role, s) -> "attacker".equals(role) ? sockA : sockB);
+        assertNear(1.0, mid.position().x, 1e-4, "Prop transfer midpoint must smoothly interpolate");
+        assertTrue(pm.release("key") != null && pm.isEmpty(), "Prop release removes active prop");
+
+        // 3. WorldFrameRegistry coordinate round-trip (e.g. Valkyrien Skies / Create moving ship frame)
+        var shipFrame = new WorldFrameRegistry.ReferenceFrame("test_ship", new Vec3(100, 70, -50),
+                new Quaternionf().rotationY((float) Math.toRadians(90)), new Vec3(0.2, 0, 0), "test");
+        Vec3 worldPt = shipFrame.toWorld(new Vec3(0, 2, 3));
+        Vec3 localBack = shipFrame.toLocal(worldPt);
+        assertNear(0.0, localBack.x, 1e-4, "WorldFrame local X round-trip");
+        assertNear(2.0, localBack.y, 1e-4, "WorldFrame local Y round-trip");
+        assertNear(3.0, localBack.z, 1e-4, "WorldFrame local Z round-trip");
+
+        // 3b. 3D basis-to-quaternion extraction (matches Create X-axis 60 deg bearing rotation & SBW 3D pitch/roll)
+        double rad60 = Math.toRadians(60.0);
+        Vec3 ex60 = new Vec3(1.0, 0.0, 0.0);
+        Vec3 ey60 = new Vec3(0.0, Math.cos(rad60), Math.sin(rad60));
+        Vec3 ez60 = new Vec3(0.0, -Math.sin(rad60), Math.cos(rad60));
+        Quaternionf q60 = WorldFrameRegistry.ReferenceFrame.quaternionFromBasis(ex60, ey60, ez60, 0.0F);
+        var bearingFrame = new WorldFrameRegistry.ReferenceFrame("create_bearing", new Vec3(10, 64, 5), q60, Vec3.ZERO, "create");
+        Vec3 mappedZ = bearingFrame.toWorld(new Vec3(0, 0, 1)).subtract(bearingFrame.origin());
+        assertNear(ez60.x, mappedZ.x, 1e-4, "60 deg X-axis bearing basis Z.x");
+        assertNear(ez60.y, mappedZ.y, 1e-4, "60 deg X-axis bearing basis Z.y");
+        assertNear(ez60.z, mappedZ.z, 1e-4, "60 deg X-axis bearing basis Z.z");
+        Vec3 roundTrip = bearingFrame.toLocal(bearingFrame.toWorld(new Vec3(1.5, -0.75, 2.25)));
+        assertNear(1.5, roundTrip.x, 1e-4, "3D bearing round-trip X");
+        assertNear(-0.75, roundTrip.y, 1e-4, "3D bearing round-trip Y");
+        assertNear(2.25, roundTrip.z, 1e-4, "3D bearing round-trip Z");
+        Quaternionf qFallback = WorldFrameRegistry.ReferenceFrame.quaternionFromBasis(Vec3.ZERO, ey60, ez60, 90.0F);
+        var fallbackFrame = new WorldFrameRegistry.ReferenceFrame("fallback", Vec3.ZERO, qFallback, Vec3.ZERO, "test");
+        assertNear(90.0, fallbackFrame.frameYawDegrees(), 1e-2, "Degenerate basis falls back to yaw");
+
+        // 4. CombatBridgeRegistry query, BetterCombat server tracker & cancelUpswing ASM patch verification
+        assertTrue(CombatBridgeRegistry.queryState(null).equals(CombatBridgeRegistry.CombatState.NONE), "Null entity combat state");
+        UUID bcPlayer = UUID.randomUUID();
+        assertTrue(!BetterCombatAttackTracker.isWindowActive(bcPlayer, null, 88L), "Tracker idle before strike");
+        BetterCombatAttackTracker.recordWindow(bcPlayer, null, 89L, 6L);
+        assertTrue(BetterCombatAttackTracker.isWindowActive(bcPlayer, null, 89L), "Tracker active on strike tick");
+        assertTrue(BetterCombatAttackTracker.isWindowActive(bcPlayer, null, 95L), "Tracker active through follow-through");
+        assertTrue(!BetterCombatAttackTracker.isWindowActive(bcPlayer, null, 96L), "Tracker expires after swing");
+        BetterCombatAttackTracker.recordWindow(bcPlayer, null, 100L, 6L);
+        BetterCombatAttackTracker.clear(bcPlayer);
+        assertTrue(!BetterCombatAttackTracker.isWindowActive(bcPlayer, null, 101L), "Tracker clear resets immediately");
+        verifyBetterCombatCancelAsmPatch();
+        pass("UniversalSocketsPropsAndEcosystemSpi");
+    }
+
+    public interface SyntheticBcClient {
+        int getUpswingTicks();
+        float getSwingProgress();
+        void cancelUpswing();
+    }
+
+    private static void verifyBetterCombatCancelAsmPatch() {
+        try {
+            String internalName = "com/kltyton/interactiveanimation/SyntheticBcClientImpl";
+            String ifaceName = SyntheticBcClient.class.getName().replace('.', '/');
+            var cn = new org.objectweb.asm.tree.ClassNode();
+            cn.version = org.objectweb.asm.Opcodes.V17;
+            cn.access = org.objectweb.asm.Opcodes.ACC_PUBLIC;
+            cn.name = internalName;
+            cn.superName = "java/lang/Object";
+            cn.interfaces = List.of(ifaceName);
+
+            cn.visitField(org.objectweb.asm.Opcodes.ACC_PRIVATE, "upswingTicks", "I", null, null);
+            cn.visitField(org.objectweb.asm.Opcodes.ACC_PRIVATE, "lastSwingDuration", "F", null, null);
+
+            // Constructor: sets upswingTicks = 3, lastSwingDuration = 10.0F
+            var ctor = cn.visitMethod(org.objectweb.asm.Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+            ctor.visitCode();
+            ctor.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0);
+            ctor.visitMethodInsn(org.objectweb.asm.Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+            ctor.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0);
+            ctor.visitInsn(org.objectweb.asm.Opcodes.ICONST_3);
+            ctor.visitFieldInsn(org.objectweb.asm.Opcodes.PUTFIELD, internalName, "upswingTicks", "I");
+            ctor.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0);
+            ctor.visitLdcInsn(10.0F);
+            ctor.visitFieldInsn(org.objectweb.asm.Opcodes.PUTFIELD, internalName, "lastSwingDuration", "F");
+            ctor.visitInsn(org.objectweb.asm.Opcodes.RETURN);
+            ctor.visitMaxs(2, 1);
+            ctor.visitEnd();
+
+            // getUpswingTicks(): return this.upswingTicks;
+            var getUp = cn.visitMethod(org.objectweb.asm.Opcodes.ACC_PUBLIC, "getUpswingTicks", "()I", null, null);
+            getUp.visitCode();
+            getUp.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0);
+            getUp.visitFieldInsn(org.objectweb.asm.Opcodes.GETFIELD, internalName, "upswingTicks", "I");
+            getUp.visitInsn(org.objectweb.asm.Opcodes.IRETURN);
+            getUp.visitMaxs(1, 1);
+            getUp.visitEnd();
+
+            // getSwingProgress(): return this.lastSwingDuration <= 0.0F ? 1.0F : 0.2F;
+            var getProg = cn.visitMethod(org.objectweb.asm.Opcodes.ACC_PUBLIC, "getSwingProgress", "()F", null, null);
+            var activeLabel = new org.objectweb.asm.Label();
+            getProg.visitCode();
+            getProg.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0);
+            getProg.visitFieldInsn(org.objectweb.asm.Opcodes.GETFIELD, internalName, "lastSwingDuration", "F");
+            getProg.visitInsn(org.objectweb.asm.Opcodes.FCONST_0);
+            getProg.visitInsn(org.objectweb.asm.Opcodes.FCMPG);
+            getProg.visitJumpInsn(org.objectweb.asm.Opcodes.IFGT, activeLabel);
+            getProg.visitInsn(org.objectweb.asm.Opcodes.FCONST_1);
+            getProg.visitInsn(org.objectweb.asm.Opcodes.FRETURN);
+            getProg.visitLabel(activeLabel);
+            getProg.visitLdcInsn(0.2F);
+            getProg.visitInsn(org.objectweb.asm.Opcodes.FRETURN);
+            getProg.visitMaxs(2, 1);
+            getProg.visitEnd();
+
+            // cancelUpswing(): mirrors Better Combat 1.9.0 (if upswingTicks > 0 -> no-op, leaves upswingTicks = 3!)
+            var cancel = cn.visitMethod(org.objectweb.asm.Opcodes.ACC_PUBLIC, "cancelUpswing", "()V", null, null);
+            var retLabel = new org.objectweb.asm.Label();
+            cancel.visitCode();
+            cancel.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0);
+            cancel.visitFieldInsn(org.objectweb.asm.Opcodes.GETFIELD, internalName, "upswingTicks", "I");
+            cancel.visitJumpInsn(org.objectweb.asm.Opcodes.IFLE, retLabel);
+            cancel.visitLabel(retLabel);
+            cancel.visitInsn(org.objectweb.asm.Opcodes.RETURN);
+            cancel.visitMaxs(1, 1);
+            cancel.visitEnd();
+
+            assertTrue(SceneMixinPlugin.patchBetterCombatCancel(cn), "patchBetterCombatCancel must patch synthetic class");
+
+            var cw = new org.objectweb.asm.ClassWriter(org.objectweb.asm.ClassWriter.COMPUTE_FRAMES);
+            cn.accept(cw);
+            byte[] bytes = cw.toByteArray();
+            var loader = new ClassLoader(AnimCueEngineSelfTest.class.getClassLoader()) {
+                Class<?> define() {
+                    return defineClass("com.kltyton.interactiveanimation.SyntheticBcClientImpl", bytes, 0, bytes.length);
+                }
+            };
+            Class<?> defined = loader.define();
+            assertTrue(defined != null, "Patched class must pass JVM verifier");
+            SyntheticBcClient client = (SyntheticBcClient) defined.getDeclaredConstructor().newInstance();
+            assertTrue(client.getUpswingTicks() == 3, "Initial upswingTicks == 3");
+            assertTrue(client.getSwingProgress() < 1.0F, "Initial swing in progress");
+            client.cancelUpswing();
+            assertTrue(client.getUpswingTicks() == 0, "Patched cancelUpswing must zero upswingTicks");
+            assertNear(1.0, client.getSwingProgress(), 1e-4, "Patched cancelUpswing must clear swing progress");
+        } catch (Exception e) {
+            throw new AssertionError("BetterCombat cancel ASM patch test failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static void testAdaptiveCombatSuiteExampleParsing() {
+        try {
+            Path example = null;
+            Path dir = Path.of("").toAbsolutePath().normalize();
+            for (int depth = 0; depth < 8 && dir != null; depth++) {
+                Path candidate = dir.resolve("examples/adaptive-combat-suite/adaptive_combat_suite.animation.json");
+                if (Files.isRegularFile(candidate)) {
+                    example = candidate;
+                    break;
+                }
+                dir = dir.getParent();
+            }
+            assertTrue(example != null, "adaptive_combat_suite.animation.json must exist in ancestor directory");
+            String json = Files.readString(example);
+            var defs = SceneReader.read("example:adaptive_combat_suite.animation.json", new StringReader(json));
+            var main = defs.get(new SceneId("example:adaptive_combat_suite.animation.json", "animation.combat.takedown_grab"));
+            assertTrue(main != null, "Main takedown scene parsed");
+            assertTrue(main.matchCriteria() != null && main.matchCriteria().sector() == SceneMatcher.RelativeSector.BACK, "Match criteria parsed");
+            assertTrue(main.sockets().containsKey("victim_collar_left"), "Sockets parsed");
+            assertTrue(main.props().size() == 1 && "combat_dagger".equals(main.props().get(0).id()), "Props parsed");
+            assertTrue(main.stateMachine() != null && main.stateMachine().states().size() == 3, "StateMachine parsed");
+            assertTrue("victim_collar_left".equals(main.anchors().get("victim_collar_grip").socket()), "Anchor socket ref parsed");
+            var warp = main.participants().get(0).motionWarping().get(0);
+            assertTrue(warp.collisionPolicy() == MotionWarp.CollisionPolicy.DETOUR && warp.alignToSlope() && warp.syncPoints().size() == 1,
+                    "Multi-sync-point DETOUR slope-aligned warp parsed");
+            pass("AdaptiveCombatSuiteExampleParsing");
+        } catch (Exception e) {
+            throw new AssertionError("Failed reading adaptive_combat_suite example: " + e.getMessage(), e);
+        }
     }
 
     private static void pass(String name) {

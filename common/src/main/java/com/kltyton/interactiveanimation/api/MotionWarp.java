@@ -1,10 +1,11 @@
 package com.kltyton.interactiveanimation.api;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import net.minecraft.world.phys.Vec3;
 
-/** Motion Warping window specifications and runtime warp targets. */
+/** Motion Warping window specifications, multi-sync-point trajectories, and runtime warp targets. */
 public final class MotionWarp {
     private MotionWarp() {}
 
@@ -54,6 +55,7 @@ public final class MotionWarp {
     public enum CollisionPolicy {
         IGNORE,
         SLIDE,
+        DETOUR,
         ABORT_BLOCKED;
 
         public static CollisionPolicy parse(String name) {
@@ -62,14 +64,42 @@ public final class MotionWarp {
         }
     }
 
+    /** Intermediate or terminal contact synchronization point inside a multi-stage warp window. */
+    public record SyncPoint(double timeSeconds, String targetAnchor, Vec3 offset,
+                            boolean alignYaw, boolean alignPitchToSlope) {
+        public SyncPoint {
+            if (!Double.isFinite(timeSeconds) || timeSeconds < 0.0) {
+                throw new IllegalArgumentException("Invalid sync point time " + timeSeconds);
+            }
+            if (targetAnchor == null || targetAnchor.isBlank()) {
+                throw new IllegalArgumentException("SyncPoint targetAnchor must not be blank");
+            }
+            offset = offset == null ? Vec3.ZERO : offset;
+        }
+
+        public static SyncPoint of(double timeSeconds, String targetAnchor) {
+            return new SyncPoint(timeSeconds, targetAnchor, Vec3.ZERO, true, false);
+        }
+    }
+
     public record Window(String id, double startSeconds, double endSeconds, String targetAnchor,
                          Mode mode, AxisMask axes, boolean warpYaw, boolean arcLengthWeighted,
                          double maxDistance, double maxStepPerTick, double minScale, double maxScale,
-                         CollisionPolicy collisionPolicy, SceneBlend.Curve easing) {
+                         CollisionPolicy collisionPolicy, SceneBlend.Curve easing,
+                         List<SyncPoint> syncPoints, boolean alignToSlope) {
         public static final double DEFAULT_MAX_DISTANCE = 6.0;
         public static final double DEFAULT_MAX_STEP = 1.5;
         public static final double DEFAULT_MIN_SCALE = 0.35;
         public static final double DEFAULT_MAX_SCALE = 2.5;
+
+        /** Backward-compatible 0.2.0 constructor. */
+        public Window(String id, double startSeconds, double endSeconds, String targetAnchor,
+                      Mode mode, AxisMask axes, boolean warpYaw, boolean arcLengthWeighted,
+                      double maxDistance, double maxStepPerTick, double minScale, double maxScale,
+                      CollisionPolicy collisionPolicy, SceneBlend.Curve easing) {
+            this(id, startSeconds, endSeconds, targetAnchor, mode, axes, warpYaw, arcLengthWeighted,
+                    maxDistance, maxStepPerTick, minScale, maxScale, collisionPolicy, easing, List.of(), false);
+        }
 
         public Window {
             if (id == null || id.isBlank()) throw new IllegalArgumentException("Warp window id must not be blank");
@@ -88,6 +118,17 @@ public final class MotionWarp {
             if (!Double.isFinite(minScale) || !Double.isFinite(maxScale) || minScale <= 0.0 || maxScale < minScale) {
                 throw new IllegalArgumentException("Invalid scale bounds");
             }
+            syncPoints = syncPoints == null ? List.of() : List.copyOf(syncPoints);
+        }
+
+        public Window withSyncPoints(List<SyncPoint> points) {
+            return new Window(id, startSeconds, endSeconds, targetAnchor, mode, axes, warpYaw, arcLengthWeighted,
+                    maxDistance, maxStepPerTick, minScale, maxScale, collisionPolicy, easing, points, alignToSlope);
+        }
+
+        public Window withSlopeAlignment(boolean align) {
+            return new Window(id, startSeconds, endSeconds, targetAnchor, mode, axes, warpYaw, arcLengthWeighted,
+                    maxDistance, maxStepPerTick, minScale, maxScale, collisionPolicy, easing, syncPoints, align);
         }
 
         public static Window hybridApproach(String id, double startSeconds, double endSeconds,
@@ -112,7 +153,13 @@ public final class MotionWarp {
         }
     }
 
-    public record Target(Vec3 position, float yaw, boolean hasYaw, double clearanceRadius) {
+    public record Target(Vec3 position, float yaw, boolean hasYaw, double clearanceRadius,
+                         float pitch, boolean hasPitch) {
+        /** Backward-compatible 0.2.0 constructor. */
+        public Target(Vec3 position, float yaw, boolean hasYaw, double clearanceRadius) {
+            this(position, yaw, hasYaw, clearanceRadius, 0.0F, false);
+        }
+
         public Target {
             Objects.requireNonNull(position, "position");
             if (!Double.isFinite(clearanceRadius) || clearanceRadius < 0.0) {
@@ -121,16 +168,29 @@ public final class MotionWarp {
         }
 
         public static Target at(Vec3 position) {
-            return new Target(position, 0.0F, false, 0.0);
+            return new Target(position, 0.0F, false, 0.0, 0.0F, false);
         }
 
         public static Target at(Vec3 position, float yaw) {
-            return new Target(position, yaw, true, 0.0);
+            return new Target(position, yaw, true, 0.0, 0.0F, false);
+        }
+
+        public static Target at(Vec3 position, float yaw, float pitch) {
+            return new Target(position, yaw, true, 0.0, pitch, true);
         }
 
         public static Target fromAnchor(TargetAnchor.Transform transform) {
             Objects.requireNonNull(transform, "transform");
-            return new Target(transform.position(), transform.yaw(), true, transform.metrics().width() * 0.5);
+            Vec3 normal = transform.surfaceNormal();
+            float slopePitch = 0.0F;
+            boolean hasSlopePitch = false;
+            if (normal != null && normal.y > 0.25 && normal.y < 0.999) {
+                double horiz = Math.hypot(normal.x, normal.z);
+                slopePitch = (float) Math.toDegrees(Math.atan2(horiz, normal.y));
+                hasSlopePitch = true;
+            }
+            return new Target(transform.position(), transform.yaw(), true, transform.metrics().width() * 0.5,
+                    slopePitch, hasSlopePitch);
         }
     }
 }

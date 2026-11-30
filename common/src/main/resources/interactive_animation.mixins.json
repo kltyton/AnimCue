@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.kltyton.interactiveanimation.mixin",
+  "plugin": "com.kltyton.interactiveanimation.mixin.SceneMixinPlugin",
   "compatibilityLevel": "JAVA_17",
   "mixins": [
     "control.MobAiMixin",
@@ -11,6 +12,7 @@
   ],
   "client": [
     "client.MinecraftActionsMixin",
+    "client.BetterCombatCancelMixin",
     "client.KeyboardInputMixin",
     "client.CameraMixin"
   ],

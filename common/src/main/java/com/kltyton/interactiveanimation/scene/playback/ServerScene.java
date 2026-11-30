@@ -9,21 +9,31 @@ import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
+import com.kltyton.interactiveanimation.api.SceneSocket;
+import com.kltyton.interactiveanimation.api.SceneStateMachine;
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.api.SocketRegistry;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
+import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
 import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneAssets;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.fsm.SceneStateMachineRuntime;
 import com.kltyton.interactiveanimation.scene.network.NetworkLatencyTracker;
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
+import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.recovery.SafePositionResolver;
 import com.kltyton.interactiveanimation.scene.recovery.SceneRecoveryGuard;
 import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
 import com.mojang.logging.LogUtils;
+import net.minecraft.world.entity.item.ItemEntity;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -63,6 +73,11 @@ final class ServerScene implements SceneHandle {
     private final Set<String> alignmentNotified = new HashSet<>();
     private final Map<String, TargetAnchor.Provider> dynamicAnchors = new HashMap<>();
     private final NetworkLatencyTracker latencyTracker = new NetworkLatencyTracker();
+    private final ScenePropManager propManager = new ScenePropManager();
+    private final List<Runnable> combatRestores = new ArrayList<>();
+    private SceneStateMachineRuntime stateMachineRuntime;
+    private SceneSubject.Frame relocatedOriginFrame;
+    private WorldFrameRegistry.ReferenceFrame activeWorldFrame;
 
     private SceneDefinition definition;
     private ScenePacket.Start startPacket;
@@ -91,7 +106,15 @@ final class ServerScene implements SceneHandle {
         this.activePrimaryStop = subject.stop();
         this.dynamicAnchors.putAll(options.advanced().anchorProviders());
         this.bindings.putAll(bindings.resolve(definition));
-        if (subject.entity() != null) entities.add(subject.entity());
+        if (subject.entity() != null) {
+            entities.add(subject.entity());
+            this.activeWorldFrame = WorldFrameRegistry.resolve(level, subject.entity(), subject.entity().position());
+        }
+        SceneStateMachine.Definition smDef = options.advanced().stateMachineOverride() != null
+                ? options.advanced().stateMachineOverride() : definition.stateMachine();
+        if (smDef != null) {
+            this.stateMachineRuntime = new SceneStateMachineRuntime(smDef);
+        }
         List<ScenePacket.Role> wire = buildRoles(definition, this.bindings, bindings.boneMappings(), true);
         this.startPacket = createStartPacket(definition, wire);
     }
@@ -127,7 +150,8 @@ final class ServerScene implements SceneHandle {
         return new ScenePacket.Start(def.id(), primary, subject.nativePlayback(), options.camera(),
                 options.lockDrivenMovement(), options.lockAttack(), options.lockInteraction(), wire,
                 effectiveBlend(def), options.advanced().latencyCompensationScale(),
-                options.advanced().recoveryPolicy().clientStaleTimeoutTicks());
+                options.advanced().recoveryPolicy().clientStaleTimeoutTicks(),
+                options.advanced().predictionId());
     }
 
     private SceneBlend.Config effectiveBlend(SceneDefinition def) {
@@ -139,6 +163,27 @@ final class ServerScene implements SceneHandle {
         try {
             if (options.carrier() != null && !valid(options.carrier())) {
                 throw new IllegalArgumentException("Unavailable scene carrier");
+            }
+            // Optional intelligent spatial relocation (auto-rotates/shifts scene away from walls before checking paths).
+            if (options.advanced().smartRelocate().enabled()) {
+                var footprints = new ArrayList<SpatialPlacementSolver.ParticipantFootprint>();
+                for (Role role : roles.values()) {
+                    if (role.driven() && role.participant.root() != null) {
+                        Vec3 local0 = role.participant.root().sample(0.0).position().scale(1.0 / 16.0);
+                        footprints.add(new SpatialPlacementSolver.ParticipantFootprint(role.entity, local0));
+                    }
+                }
+                if (!footprints.isEmpty()) {
+                    SceneSubject.Frame baseFrame = subject.frame().get();
+                    SpatialPlacementSolver.Result relocated = SpatialPlacementSolver.solve(
+                            level, baseFrame.position(), baseFrame.yaw(), footprints, options.advanced().smartRelocate());
+                    if (relocated.relocated() && relocated.clear()) {
+                        relocatedOriginFrame = new SceneSubject.Frame(relocated.origin(), relocated.yaw());
+                        for (Role role : roles.values()) {
+                            role.motion.switchReference(() -> relocatedOriginFrame, role.participant.root(), 0.0);
+                        }
+                    }
+                }
             }
             for (Role role : roles.values()) {
                 if (!role.driven()) continue;
@@ -158,11 +203,17 @@ final class ServerScene implements SceneHandle {
                 }
             }
 
+            if (subject.entity() != null) {
+                combatRestores.add(CombatBridgeRegistry.suspendAll(subject.entity()));
+            }
             if (subject.entity() instanceof Mob && options.pauseSubjectAi()) {
                 subjectLeases.add(AnimationControls.acquire(subject.entity(), new AnimationControls.Options(true, false, false, false)));
             }
             for (Role role : roles.values()) {
                 role.acquireControls();
+                if (role.entity != null) {
+                    combatRestores.add(CombatBridgeRegistry.suspendAll(role.entity));
+                }
             }
             primaryStarted = true;
             subject.play().run();
@@ -176,6 +227,11 @@ final class ServerScene implements SceneHandle {
     void tick() {
         if (closed()) return;
         if (finalFrame) {
+            if (stateMachineRuntime != null) {
+                var ctx = new SceneBranch.Context(this, definition.id(), seconds, null);
+                var decision = stateMachineRuntime.onClipEnd(seconds, ctx, options.advanced().branchConditions());
+                if (applyStateMachineDecision(decision)) return;
+            }
             if (tryEndBranch()) return;
             finish(State.FINISHED, true);
             return;
@@ -359,8 +415,16 @@ final class ServerScene implements SceneHandle {
                     return;
                 }
                 if (warpCol == MotionWarp.CollisionPolicy.SLIDE) {
-                    Vec3 slid = SceneCollision.resolveSlide(role.entity, role.entity.position(), pose.position());
+                    Vec3 slid = SceneCollision.resolveStepAndSlide(role.entity, role.entity.position(), pose.position(),
+                            0.6, 0.75, options.advanced().groundSnap());
                     pose = new BoneTrack.Pose(slid, pose.rotation(), pose.scale());
+                } else if (warpCol == MotionWarp.CollisionPolicy.DETOUR) {
+                    Vec3 detoured = SceneCollision.resolveDetour(role.entity, role.entity.position(), pose.position(), 0.6);
+                    pose = new BoneTrack.Pose(detoured, pose.rotation(), pose.scale());
+                } else if (options.advanced().groundSnap()) {
+                    Vec3 snapped = SceneCollision.resolveStepAndSlide(role.entity, role.entity.position(), pose.position(),
+                            0.6, 0.75, true);
+                    pose = new BoneTrack.Pose(snapped, pose.rotation(), pose.scale());
                 }
                 move(role.entity, pose);
                 role.lastExpectedPos = role.entity.position();
@@ -383,6 +447,11 @@ final class ServerScene implements SceneHandle {
                 var event = definition.markers().get(marker++);
                 options.marker().accept(new PlaybackOptions.Marker(this, event.instruction(), event.seconds()));
                 if (closed()) return;
+                if (stateMachineRuntime != null) {
+                    var smCtx = new SceneBranch.Context(this, definition.id(), seconds, event.instruction());
+                    if (applyStateMachineDecision(stateMachineRuntime.onMarker(
+                            event.instruction(), seconds, smCtx, options.advanced().branchConditions()))) return;
+                }
                 if (tryMarkerBranch(event.instruction())) return;
             }
             effects.dispatch(level, this, definition, options, subject.nativePlayback(), seconds,
@@ -393,6 +462,11 @@ final class ServerScene implements SceneHandle {
                         return value == null || value.detached ? null : value.entity;
                     }, this::closed);
             if (closed()) return;
+            if (stateMachineRuntime != null) {
+                var smCtx = new SceneBranch.Context(this, definition.id(), seconds, null);
+                if (applyStateMachineDecision(stateMachineRuntime.tick(
+                        0.05, seconds, smCtx, options.advanced().branchConditions()))) return;
+            }
             if (tryWindowBranch()) return;
         }
 
@@ -584,6 +658,15 @@ final class ServerScene implements SceneHandle {
             }
         }
         subjectLeases.clear();
+        for (int index = combatRestores.size() - 1; index >= 0; index--) {
+            try {
+                combatRestores.get(index).run();
+            } catch (RuntimeException error) {
+                LOGGER.error("Could not restore combat bridge state for {}", definition.id(), error);
+            }
+        }
+        combatRestores.clear();
+        propManager.clear();
 
         SceneBlend.Config blend = effectiveBlend(definition);
         boolean allowBlendOut = blend.outMode() == SceneBlend.OutMode.POST_RELEASE && blend.out().active()
@@ -636,9 +719,153 @@ final class ServerScene implements SceneHandle {
 
     @Override public State state() { return state; }
     @Override public SceneId sceneId() { return definition.id(); }
+    @Override public UUID sessionId() { return id; }
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
     @Override public Object binding(String role) { return bindings.get(role); }
     @Override public void cancel() { finish(State.CANCELLED, false); }
+
+    int priority() {
+        return options.advanced().priority().priority();
+    }
+
+    void preempt() {
+        if (closed()) return;
+        triggerRecovery(SceneRecovery.Reason.PREEMPTED, null, subject.entity(), true);
+    }
+
+    void handleClientInput(ServerPlayer player, String inputKey, SceneClientPacket.InputAction action) {
+        if (closed() || stateMachineRuntime == null) return;
+        var decision = stateMachineRuntime.onClientInput(inputKey, action, seconds);
+        applyStateMachineDecision(decision);
+    }
+
+    private boolean applyStateMachineDecision(SceneStateMachineRuntime.StepDecision decision) {
+        if (decision == null || decision.action() == SceneStateMachineRuntime.ActionType.CONTINUE) return false;
+        if (decision.resolvedQte() != null) {
+            var qte = decision.resolvedQte();
+            try {
+                options.advanced().qteHandler().accept(new SceneStateMachine.QteEvent(
+                        this, stateMachineRuntime.currentState().name(), qte.id(), qte.inputKey(),
+                        decision.qteSucceeded(), stateMachineRuntime.qteProgress(qte.id()), qte.targetValue()));
+            } catch (RuntimeException error) {
+                LOGGER.error("QTE callback failed for {}", definition.id(), error);
+            }
+        }
+        return switch (decision.action()) {
+            case CONTINUE -> false;
+            case LOOP_RESTART -> {
+                this.startTick = level.getGameTime();
+                this.startOffsetSeconds = 0.0;
+                this.seconds = 0.0;
+                this.marker = 0;
+                this.finalFrame = false;
+                this.effects.reset();
+                yield true;
+            }
+            case TRANSITION -> {
+                var target = decision.targetState();
+                var transition = new SceneBranch.Transition(decision.crossfadeSeconds(), decision.curve(),
+                        decision.resumeSeconds(), true, true, null, null);
+                performBranch(target.scene(), "fsm:" + target.name(), transition);
+                yield true;
+            }
+            case FINISH -> {
+                finish(State.FINISHED, true);
+                yield true;
+            }
+        };
+    }
+
+    @Override
+    public void replaceRole(String name, Object newBinding) {
+        Role existing = role(name);
+        Entity prevEntity = existing.entity;
+        existing.releaseControls();
+        if (prevEntity != null) entities.remove(prevEntity);
+
+        Entity nextEntity = newBinding instanceof Entity e ? e : null;
+        if (nextEntity != null && (!valid(nextEntity) || !entities.add(nextEntity))) {
+            throw new IllegalArgumentException("Unavailable or duplicate replacement entity for " + name);
+        }
+        bindings.put(name, newBinding);
+        Role replaced = new Role(existing.index, existing.participant, nextEntity, null);
+        replaced.acquireControls();
+        if (nextEntity != null) combatRestores.add(CombatBridgeRegistry.suspendAll(nextEntity));
+        roles.put(name, replaced);
+
+        var wireRole = new ScenePacket.Role(
+                nextEntity == null ? -1 : nextEntity.getId(),
+                newBinding instanceof ItemStack item ? item.copy() : null,
+                newBinding instanceof BlockState block ? block : null,
+                replaced.driven(),
+                initialBindings.boneMappings().getOrDefault(name, Map.of()));
+        var packet = ScenePacket.mutateRole(id, new ScenePacket.RoleMutation(name, wireRole));
+        for (ServerPlayer viewer : viewers) {
+            if (transport.available(viewer)) transport.send(viewer, packet);
+        }
+    }
+
+    @Override
+    public void spawnProp(SceneProp.Spec spec) {
+        if (closed()) throw new IllegalStateException("The scene has ended");
+        propManager.spawn(spec);
+        var packet = ScenePacket.mutateProp(id, new ScenePacket.PropMutation(
+                SceneProp.OpType.SPAWN, spec.id(), spec.item(), spec.block(),
+                spec.attachRole(), spec.attachSocket(), spec.localOffsetPx(),
+                spec.localRotationDeg(), spec.scale(), 0.0));
+        for (ServerPlayer viewer : viewers) {
+            if (transport.available(viewer)) transport.send(viewer, packet);
+        }
+    }
+
+    @Override
+    public void transferProp(SceneProp.Transfer transfer) {
+        if (closed()) throw new IllegalStateException("The scene has ended");
+        if (!propManager.transfer(transfer, seconds, this::resolveRoleSocket)) return;
+        var packet = ScenePacket.mutateProp(id, new ScenePacket.PropMutation(
+                SceneProp.OpType.TRANSFER, transfer.propId(), null, null,
+                transfer.targetRole(), transfer.targetSocket(), Vec3.ZERO, Vec3.ZERO,
+                new Vec3(1, 1, 1), transfer.blendSeconds()));
+        for (ServerPlayer viewer : viewers) {
+            if (transport.available(viewer)) transport.send(viewer, packet);
+        }
+    }
+
+    @Override
+    public void releaseProp(String propId, boolean dropInWorld) {
+        if (closed()) throw new IllegalStateException("The scene has ended");
+        var removed = propManager.release(propId);
+        if (removed == null) return;
+        if (dropInWorld && removed.spec().item() != null && !removed.spec().item().isEmpty()) {
+            SceneSocket.Transform where = removed.evaluateWorldTransform(seconds, this::resolveRoleSocket);
+            Vec3 dropPos = where != null ? where.position() : subject.frame().get().position();
+            level.addFreshEntity(new ItemEntity(level, dropPos.x, dropPos.y, dropPos.z, removed.spec().item().copy()));
+        }
+        var packet = ScenePacket.mutateProp(id, new ScenePacket.PropMutation(
+                SceneProp.OpType.RELEASE, propId, null, null, "", "", Vec3.ZERO, Vec3.ZERO, new Vec3(1, 1, 1), 0.0));
+        for (ServerPlayer viewer : viewers) {
+            if (transport.available(viewer)) transport.send(viewer, packet);
+        }
+    }
+
+    @Override
+    public void pushInterruptState(String stateName, double crossfadeSeconds, SceneBlend.Curve curve) {
+        if (closed() || stateMachineRuntime == null) {
+            throw new IllegalStateException("No active state machine on this scene");
+        }
+        applyStateMachineDecision(stateMachineRuntime.pushInterruptState(stateName, crossfadeSeconds, curve));
+    }
+
+    @Override
+    public String currentStateName() {
+        return stateMachineRuntime == null ? null : stateMachineRuntime.currentState().name();
+    }
+
+    private SceneSocket.Transform resolveRoleSocket(String roleName, String socketId) {
+        Role target = roles.get(roleName);
+        if (target == null || target.detached || target.entity == null) return null;
+        return SocketRegistry.resolveEntitySocket(target.entity, socketId, 1.0F);
+    }
 
     @Override
     public void useWorldCoordinates(String name) {

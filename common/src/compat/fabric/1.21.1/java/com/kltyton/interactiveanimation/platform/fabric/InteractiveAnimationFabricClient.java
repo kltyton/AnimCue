@@ -1,15 +1,19 @@
 package com.kltyton.interactiveanimation.platform.fabric;
 
+import com.kltyton.interactiveanimation.client.input.SceneInputReporter;
 import com.kltyton.interactiveanimation.client.playback.ClientScenes;
+import com.kltyton.interactiveanimation.scene.network.MinecraftSceneClientPayload;
+import com.kltyton.interactiveanimation.scene.network.MinecraftScenePayload;
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
+import com.kltyton.interactiveanimation.scene.network.SceneClientTransport;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.packs.PackType;
 import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
 import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.resources.ResourceManager;
-import com.kltyton.interactiveanimation.scene.network.MinecraftScenePayload;
 
 public final class InteractiveAnimationFabricClient implements ClientModInitializer {
     @Override
@@ -19,6 +23,17 @@ public final class InteractiveAnimationFabricClient implements ClientModInitiali
             com.kltyton.interactiveanimation.client.compat.pal.PalScenes.initialize(
                     mods.isModLoaded("playeranimationlibrarymorerotation"));
         }
+        SceneInputReporter.install(new SceneClientTransport() {
+            @Override
+            public boolean available() {
+                return ClientPlayNetworking.canSend(MinecraftSceneClientPayload.TYPE);
+            }
+
+            @Override
+            public void sendToServer(SceneClientPacket packet) {
+                ClientPlayNetworking.send(new MinecraftSceneClientPayload(packet));
+            }
+        });
         ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener() {
             @Override
             public ResourceLocation getFabricId() {

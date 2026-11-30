@@ -3,6 +3,7 @@ package com.kltyton.interactiveanimation.scene.network;
 import com.kltyton.interactiveanimation.api.PlaybackOptions;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneReader;
@@ -17,33 +18,58 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
-public record ScenePacket(UUID session, Start start, Branch branch, Frame frame, Stop stop) {
-    public static final int PROTOCOL_VERSION = 2;
+public record ScenePacket(UUID session, Start start, Branch branch, Frame frame, Stop stop,
+                          UUID rejectedPredictionId, RoleMutation roleMutation, PropMutation propMutation) {
+    public static final int PROTOCOL_VERSION = 3;
+
+    public ScenePacket(UUID session, Start start, Branch branch, Frame frame, Stop stop) {
+        this(session, start, branch, frame, stop, null, null, null);
+    }
 
     public ScenePacket(UUID session, Start start, Frame frame) {
-        this(session, start, null, frame, frame == null ? Stop.IMMEDIATE : null);
+        this(session, start, null, frame, frame == null ? Stop.IMMEDIATE : null, null, null, null);
     }
 
     public static ScenePacket stop(UUID session, Stop stop) {
-        return new ScenePacket(session, null, null, null, stop == null ? Stop.IMMEDIATE : stop);
+        return new ScenePacket(session, null, null, null, stop == null ? Stop.IMMEDIATE : stop, null, null, null);
     }
 
     public static ScenePacket branch(UUID session, Branch branch, Frame frame) {
-        return new ScenePacket(session, null, branch, frame, null);
+        return new ScenePacket(session, null, branch, frame, null, null, null, null);
+    }
+
+    public static ScenePacket rejectPrediction(UUID predictionId) {
+        return new ScenePacket(predictionId, null, null, null, null, predictionId, null, null);
+    }
+
+    public static ScenePacket mutateRole(UUID session, RoleMutation mutation) {
+        return new ScenePacket(session, null, null, null, null, null, mutation, null);
+    }
+
+    public static ScenePacket mutateProp(UUID session, PropMutation mutation) {
+        return new ScenePacket(session, null, null, null, null, null, null, mutation);
     }
 
     public record Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
                         boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles,
-                        SceneBlend.Config blend, double latencyCompensationScale, int clientStaleTimeoutTicks) {
+                        SceneBlend.Config blend, double latencyCompensationScale, int clientStaleTimeoutTicks,
+                        UUID predictionId) {
         public Start {
             roles = List.copyOf(roles);
             blend = blend == null ? SceneBlend.Config.NONE : blend;
         }
 
         public Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
+                     boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles,
+                     SceneBlend.Config blend, double latencyCompensationScale, int clientStaleTimeoutTicks) {
+            this(scene, subjectId, nativePrimary, camera, moveLock, attackLock, interactionLock, roles,
+                    blend, latencyCompensationScale, clientStaleTimeoutTicks, null);
+        }
+
+        public Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
                      boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles) {
             this(scene, subjectId, nativePrimary, camera, moveLock, attackLock, interactionLock, roles,
-                    SceneBlend.Config.NONE, 1.0, SceneRecovery.Policy.DEFAULT.clientStaleTimeoutTicks());
+                    SceneBlend.Config.NONE, 1.0, SceneRecovery.Policy.DEFAULT.clientStaleTimeoutTicks(), null);
         }
     }
 
@@ -63,6 +89,12 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             curve = curve == null ? SceneBlend.Curve.SMOOTHSTEP : curve;
         }
     }
+
+    public record RoleMutation(String roleName, Role replacement) {}
+
+    public record PropMutation(SceneProp.OpType op, String propId, ItemStack item, BlockState block,
+                               String attachRole, String attachSocket, Vec3 offsetPx, Vec3 rotationDeg,
+                               Vec3 scale, double blendSeconds) {}
 
     public record Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses,
                         int sequence, long serverGameTime, short oneWayLatencyMs,
@@ -99,7 +131,28 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             boolean allowBlendOut = input.readBoolean();
             double blendOutSec = allowBlendOut ? input.readDouble() : 0.0;
             SceneBlend.Curve curve = allowBlendOut ? input.readEnum(SceneBlend.Curve.class) : SceneBlend.Curve.SMOOTHSTEP;
-            return new ScenePacket(session, null, null, null, new Stop(allowBlendOut, blendOutSec, curve));
+            return stop(session, new Stop(allowBlendOut, blendOutSec, curve));
+        }
+        if (type == 4) {
+            return rejectPrediction(input.readUUID());
+        }
+        if (type == 5) {
+            String roleName = input.readUtf(256);
+            Role replacement = readSingleRole(input);
+            return mutateRole(session, new RoleMutation(roleName, replacement));
+        }
+        if (type == 6) {
+            SceneProp.OpType op = input.readEnum(SceneProp.OpType.class);
+            String propId = input.readUtf(256);
+            ItemStack item = input.readBoolean() ? WireItems.read(input) : null;
+            BlockState block = input.readBoolean() ? Block.stateById(input.readVarInt()) : null;
+            String role = input.readUtf(256);
+            String sock = input.readUtf(256);
+            Vec3 off = readVector(input);
+            Vec3 rot = readVector(input);
+            Vec3 scale = readVector(input);
+            double blendSec = input.readDouble();
+            return mutateProp(session, new PropMutation(op, propId, item, block, role, sock, off, rot, scale, blendSec));
         }
         if (type != 1 && type != 2 && type != 3) {
             throw new IllegalArgumentException("Invalid scene packet type " + type);
@@ -118,8 +171,9 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             SceneBlend.Config blend = readBlend(input);
             double latencyScale = input.readDouble();
             int staleTimeout = input.readVarInt();
+            UUID predId = input.readBoolean() ? input.readUUID() : null;
             start = new Start(id, subjectId, nativePrimary, camera, movement, attack, interaction, roles,
-                    blend, latencyScale, Math.max(5, staleTimeout));
+                    blend, latencyScale, Math.max(5, staleTimeout), predId);
         } else if (type == 3) {
             var id = new SceneId(input.readUtf(512), input.readUtf(512));
             double crossfade = input.readDouble();
@@ -148,6 +202,33 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
     public void write(FriendlyByteBuf output) {
         output.writeByte(PROTOCOL_VERSION);
         output.writeUUID(session);
+        if (rejectedPredictionId != null) {
+            output.writeByte(4);
+            output.writeUUID(rejectedPredictionId);
+            return;
+        }
+        if (roleMutation != null) {
+            output.writeByte(5);
+            output.writeUtf(roleMutation.roleName(), 256);
+            writeSingleRole(output, roleMutation.replacement());
+            return;
+        }
+        if (propMutation != null) {
+            output.writeByte(6);
+            output.writeEnum(propMutation.op());
+            output.writeUtf(propMutation.propId(), 256);
+            output.writeBoolean(propMutation.item() != null);
+            if (propMutation.item() != null) WireItems.write(output, propMutation.item());
+            output.writeBoolean(propMutation.block() != null);
+            if (propMutation.block() != null) output.writeVarInt(Block.getId(propMutation.block()));
+            output.writeUtf(propMutation.attachRole() == null ? "" : propMutation.attachRole(), 256);
+            output.writeUtf(propMutation.attachSocket() == null ? "" : propMutation.attachSocket(), 256);
+            writeVector(output, propMutation.offsetPx() == null ? Vec3.ZERO : propMutation.offsetPx());
+            writeVector(output, propMutation.rotationDeg() == null ? Vec3.ZERO : propMutation.rotationDeg());
+            writeVector(output, propMutation.scale() == null ? new Vec3(1, 1, 1) : propMutation.scale());
+            output.writeDouble(propMutation.blendSeconds());
+            return;
+        }
         int type = frame == null ? 0 : (start != null ? 2 : (branch != null ? 3 : 1));
         output.writeByte(type);
         if (type == 0) {
@@ -172,6 +253,8 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             writeBlend(output, start.blend);
             output.writeDouble(start.latencyCompensationScale);
             output.writeVarInt(start.clientStaleTimeoutTicks);
+            output.writeBoolean(start.predictionId != null);
+            if (start.predictionId != null) output.writeUUID(start.predictionId);
         } else if (type == 3) {
             output.writeUtf(branch.scene.file(), 512);
             output.writeUtf(branch.scene.animation(), 512);
@@ -200,33 +283,41 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
         int count = count(input, SceneReader.MAX_PARTICIPANTS);
         var roles = new ArrayList<Role>(count);
         for (int i = 0; i < count; i++) {
-            int entity = input.readVarInt();
-            ItemStack item = input.readBoolean() ? WireItems.read(input) : null;
-            BlockState block = input.readBoolean() ? Block.stateById(input.readVarInt()) : null;
-            boolean driven = input.readBoolean();
-            var mapping = new LinkedHashMap<String, String>();
-            int size = count(input, 256);
-            for (int j = 0; j < size; j++) mapping.put(input.readUtf(256), input.readUtf(256));
-            roles.add(new Role(entity, item, block, driven, mapping));
+            roles.add(readSingleRole(input));
         }
         return roles;
+    }
+
+    private static Role readSingleRole(FriendlyByteBuf input) {
+        int entity = input.readVarInt();
+        ItemStack item = input.readBoolean() ? WireItems.read(input) : null;
+        BlockState block = input.readBoolean() ? Block.stateById(input.readVarInt()) : null;
+        boolean driven = input.readBoolean();
+        var mapping = new LinkedHashMap<String, String>();
+        int size = count(input, 256);
+        for (int j = 0; j < size; j++) mapping.put(input.readUtf(256), input.readUtf(256));
+        return new Role(entity, item, block, driven, mapping);
     }
 
     private static void writeRoles(FriendlyByteBuf output, List<Role> roles) {
         output.writeVarInt(roles.size());
         for (Role role : roles) {
-            output.writeVarInt(role.entityId);
-            output.writeBoolean(role.item != null);
-            if (role.item != null) WireItems.write(output, role.item);
-            output.writeBoolean(role.block != null);
-            if (role.block != null) output.writeVarInt(Block.getId(role.block));
-            output.writeBoolean(role.driven);
-            output.writeVarInt(role.bones.size());
-            role.bones.forEach((from, to) -> {
-                output.writeUtf(from, 256);
-                output.writeUtf(to, 256);
-            });
+            writeSingleRole(output, role);
         }
+    }
+
+    private static void writeSingleRole(FriendlyByteBuf output, Role role) {
+        output.writeVarInt(role.entityId);
+        output.writeBoolean(role.item != null);
+        if (role.item != null) WireItems.write(output, role.item);
+        output.writeBoolean(role.block != null);
+        if (role.block != null) output.writeVarInt(Block.getId(role.block));
+        output.writeBoolean(role.driven);
+        output.writeVarInt(role.bones.size());
+        role.bones.forEach((from, to) -> {
+            output.writeUtf(from, 256);
+            output.writeUtf(to, 256);
+        });
     }
 
     private static SceneBlend.Config readBlend(FriendlyByteBuf input) {

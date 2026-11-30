@@ -89,7 +89,16 @@ public final class TargetAnchor {
     public record Spec(String id, String role, String bone, Vec3 boneOffset,
                        SemanticPoint semantic, SemanticPoint fallback,
                        boolean clearance, double margin, boolean groundSnap,
-                       Vec3 explicitPosition, Float explicitYaw) {
+                       Vec3 explicitPosition, Float explicitYaw, String socket) {
+        /** Backward-compatible 0.2.0 constructor. */
+        public Spec(String id, String role, String bone, Vec3 boneOffset,
+                    SemanticPoint semantic, SemanticPoint fallback,
+                    boolean clearance, double margin, boolean groundSnap,
+                    Vec3 explicitPosition, Float explicitYaw) {
+            this(id, role, bone, boneOffset, semantic, fallback, clearance, margin, groundSnap,
+                    explicitPosition, explicitYaw, null);
+        }
+
         public Spec {
             Objects.requireNonNull(id, "id");
             if (id.isBlank()) throw new IllegalArgumentException("Anchor id must not be blank");
@@ -100,24 +109,30 @@ public final class TargetAnchor {
         public static Spec bone(String id, String role, String bone, Vec3 boneOffset, SemanticPoint fallback) {
             return new Spec(id, Objects.requireNonNull(role, "role"), Objects.requireNonNull(bone, "bone"),
                     boneOffset, null, fallback == null ? SemanticPoint.CHEST : fallback,
-                    false, 0.0, false, null, null);
+                    false, 0.0, false, null, null, null);
+        }
+
+        public static Spec socket(String id, String role, String socketId, Vec3 offsetPx, SemanticPoint fallback) {
+            return new Spec(id, Objects.requireNonNull(role, "role"), null, offsetPx,
+                    null, fallback == null ? SemanticPoint.CHEST : fallback,
+                    false, 0.0, false, null, null, Objects.requireNonNull(socketId, "socketId"));
         }
 
         public static Spec semantic(String id, String role, SemanticPoint semantic) {
             return new Spec(id, Objects.requireNonNull(role, "role"), null, Vec3.ZERO,
                     Objects.requireNonNull(semantic, "semantic"), semantic,
-                    false, 0.0, false, null, null);
+                    false, 0.0, false, null, null, null);
         }
 
         public static Spec standInFront(String id, String role, double margin, boolean groundSnap) {
             return new Spec(id, Objects.requireNonNull(role, "role"), null, Vec3.ZERO,
                     SemanticPoint.FRONT_CHEST, SemanticPoint.FRONT_CHEST,
-                    true, margin, groundSnap, null, null);
+                    true, margin, groundSnap, null, null, null);
         }
 
         public static Spec world(String id, Vec3 position, Float yaw) {
             return new Spec(id, null, null, Vec3.ZERO, null, null, false, 0.0, false,
-                    Objects.requireNonNull(position, "position"), yaw);
+                    Objects.requireNonNull(position, "position"), yaw, null);
         }
     }
 

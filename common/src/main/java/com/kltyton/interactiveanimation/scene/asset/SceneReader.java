@@ -9,15 +9,20 @@ import com.kltyton.interactiveanimation.api.MotionWarp;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneMatcher;
+import com.kltyton.interactiveanimation.api.SceneSocket;
+import com.kltyton.interactiveanimation.api.SceneStateMachine;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import java.io.Reader;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.world.phys.Vec3;
 
 public final class SceneReader {
@@ -64,6 +69,13 @@ public final class SceneReader {
 
         var anchors = readAnchors(optionalObject(extension, "anchors"));
         var blend = readBlend(optionalObject(extension, "blend"));
+        var sockets = readSockets(optionalObject(extension, "sockets"));
+        var props = readProps(optionalArray(extension, "props"));
+        var stateMachine = readStateMachine(id, optionalObject(extension, "state_machine"));
+        JsonObject matchObj = optionalObject(extension, "match");
+        SceneMatcher.Criteria matchCriteria = readMatchCriteria(matchObj);
+        int matchPriority = matchObj != null ? (int) Math.round(optionalDouble(matchObj, "priority", 0.0)) : 0;
+        double matchWeight = matchObj != null ? optionalDouble(matchObj, "weight", 1.0) : 1.0;
 
         for (JsonElement entry : list) {
             JsonObject participant = entry.getAsJsonObject();
@@ -127,7 +139,7 @@ public final class SceneReader {
             length = authoredLength;
         }
         return new SceneDefinition(id, length, primary, participants, markers, sounds, particles, cameraTrack,
-                anchors, branches, blend);
+                anchors, branches, blend, matchCriteria, matchPriority, matchWeight, stateMachine, sockets, props);
     }
 
     private static Map<String, TargetAnchor.Spec> readAnchors(JsonObject section) {
@@ -142,6 +154,7 @@ public final class SceneReader {
             JsonObject obj = entry.getValue().getAsJsonObject();
             String role = optionalString(obj, "role");
             String bone = optionalString(obj, "bone");
+            String socket = optionalString(obj, "socket");
             Vec3 offset = obj.has("offset") ? readVec3(obj.get("offset"), "anchor offset") : Vec3.ZERO;
             TargetAnchor.SemanticPoint semantic = obj.has("semantic")
                     ? TargetAnchor.SemanticPoint.parse(string(obj, "semantic")) : null;
@@ -167,7 +180,8 @@ public final class SceneReader {
                     margin,
                     groundSnap,
                     explicitPos,
-                    explicitYaw));
+                    explicitYaw,
+                    socket.isEmpty() ? null : socket));
         }
         return result;
     }
@@ -194,11 +208,163 @@ public final class SceneReader {
             double maxScale = optionalDouble(obj, "max_scale", MotionWarp.Window.DEFAULT_MAX_SCALE);
             MotionWarp.CollisionPolicy collision = MotionWarp.CollisionPolicy.parse(optionalString(obj, "collision"));
             SceneBlend.Curve easing = SceneBlend.Curve.parse(optionalString(obj, "easing"));
+            boolean alignToSlope = optionalBoolean(obj, "align_to_slope", false);
+            var syncPoints = new ArrayList<MotionWarp.SyncPoint>();
+            JsonArray spArr = optionalArray(obj, "sync_points");
+            if (spArr != null) {
+                for (JsonElement spEl : spArr) {
+                    if (!spEl.isJsonObject()) throw new IllegalArgumentException("Expected object in sync_points for " + id);
+                    JsonObject spObj = spEl.getAsJsonObject();
+                    double spTime = finiteNumber(spObj.get("time"), "sync_point.time");
+                    String spTarget = string(spObj, "target");
+                    Vec3 spOffset = spObj.has("offset") ? readVec3(spObj.get("offset"), "sync_point.offset") : Vec3.ZERO;
+                    boolean spYaw = optionalBoolean(spObj, "align_yaw", true);
+                    boolean spSlope = optionalBoolean(spObj, "align_to_slope", false);
+                    syncPoints.add(new MotionWarp.SyncPoint(spTime, spTarget, spOffset, spYaw, spSlope));
+                }
+            }
             result.add(new MotionWarp.Window(id, start, end, target, mode, axes, warpYaw, arcWeighted,
-                    maxDist, maxStep, minScale, maxScale, collision, easing));
+                    maxDist, maxStep, minScale, maxScale, collision, easing, syncPoints, alignToSlope));
         }
         result.sort(Comparator.comparingDouble(MotionWarp.Window::startSeconds));
         return result;
+    }
+
+    private static Map<String, SceneSocket.Spec> readSockets(JsonObject section) {
+        if (section == null || section.size() == 0) return Map.of();
+        var map = new LinkedHashMap<String, SceneSocket.Spec>();
+        for (var entry : section.entrySet()) {
+            String id = entry.getKey();
+            if (!entry.getValue().isJsonObject()) throw new IllegalArgumentException("Expected object for socket " + id);
+            JsonObject obj = entry.getValue().getAsJsonObject();
+            String role = string(obj, "role");
+            String bone = optionalString(obj, "bone");
+            Vec3 offset = obj.has("offset") ? readVec3(obj.get("offset"), "socket.offset") : Vec3.ZERO;
+            Vec3 rot = obj.has("rotation") ? readVec3(obj.get("rotation"), "socket.rotation") : Vec3.ZERO;
+            map.put(id, new SceneSocket.Spec(id, role, bone.isEmpty() ? null : bone, offset, rot));
+        }
+        return map;
+    }
+
+    private static List<SceneDefinition.PropBlueprint> readProps(JsonArray array) {
+        if (array == null || array.isEmpty()) return List.of();
+        var list = new ArrayList<SceneDefinition.PropBlueprint>(array.size());
+        var ids = new HashSet<String>();
+        for (JsonElement el : array) {
+            if (!el.isJsonObject()) throw new IllegalArgumentException("Expected object in props");
+            JsonObject obj = el.getAsJsonObject();
+            String id = string(obj, "id");
+            if (!ids.add(id)) throw new IllegalArgumentException("Duplicate prop id " + id);
+            String kindStr = optionalString(obj, "type");
+            SceneDefinition.AssetKind kind = kindStr.isEmpty()
+                    ? SceneDefinition.AssetKind.ITEM
+                    : SceneDefinition.AssetKind.valueOf(kindStr.toUpperCase(Locale.ROOT));
+            String assetId = string(obj, "asset");
+            String attachRole = string(obj, "attach_role");
+            String attachSocket = optionalString(obj, "attach_socket");
+            if (attachSocket.isEmpty()) attachSocket = "right_hand";
+            Vec3 offset = obj.has("offset") ? readVec3(obj.get("offset"), "prop.offset") : Vec3.ZERO;
+            Vec3 rot = obj.has("rotation") ? readVec3(obj.get("rotation"), "prop.rotation") : Vec3.ZERO;
+            Vec3 scale = obj.has("scale") ? readVec3(obj.get("scale"), "prop.scale") : new Vec3(1.0, 1.0, 1.0);
+            list.add(new SceneDefinition.PropBlueprint(id, kind, assetId, attachRole, attachSocket, offset, rot, scale));
+        }
+        return list;
+    }
+
+    private static SceneMatcher.Criteria readMatchCriteria(JsonObject obj) {
+        if (obj == null || obj.size() == 0) return null;
+        Set<String> targetEntities = new HashSet<>();
+        JsonArray entitiesArr = optionalArray(obj, "target_entities");
+        if (entitiesArr != null) {
+            for (JsonElement el : entitiesArr) targetEntities.add(el.getAsString());
+        }
+        SceneMatcher.Range distance = readRange(optionalArray(obj, "distance"));
+        SceneMatcher.Range elevation = readRange(optionalArray(obj, "elevation_delta"));
+        SceneMatcher.Range targetHeight = readRange(optionalArray(obj, "target_height"));
+        SceneMatcher.Range targetWidth = readRange(optionalArray(obj, "target_width"));
+        SceneMatcher.Range scaleRatio = readRange(optionalArray(obj, "scale_ratio"));
+        SceneMatcher.RelativeSector sector = SceneMatcher.RelativeSector.parse(optionalString(obj, "sector"));
+        Set<SceneMatcher.EnvironmentTag> requiredEnv = EnumSet.noneOf(SceneMatcher.EnvironmentTag.class);
+        JsonArray reqArr = optionalArray(obj, "require_environment");
+        if (reqArr != null) {
+            for (JsonElement el : reqArr) requiredEnv.add(SceneMatcher.EnvironmentTag.parse(el.getAsString()));
+        }
+        Set<SceneMatcher.EnvironmentTag> forbiddenEnv = EnumSet.noneOf(SceneMatcher.EnvironmentTag.class);
+        JsonArray forbArr = optionalArray(obj, "forbid_environment");
+        if (forbArr != null) {
+            for (JsonElement el : forbArr) forbiddenEnv.add(SceneMatcher.EnvironmentTag.parse(el.getAsString()));
+        }
+        double minCeiling = optionalDouble(obj, "min_ceiling_clearance", 0.0);
+        return new SceneMatcher.Criteria(targetEntities, distance, elevation, targetHeight, targetWidth, scaleRatio,
+                sector, requiredEnv, forbiddenEnv, minCeiling, null);
+    }
+
+    private static SceneMatcher.Range readRange(JsonArray arr) {
+        if (arr == null || arr.size() != 2) return SceneMatcher.Range.UNBOUNDED;
+        return new SceneMatcher.Range(finiteNumber(arr.get(0), "range.min"), finiteNumber(arr.get(1), "range.max"));
+    }
+
+    private static SceneStateMachine.Definition readStateMachine(SceneId owner, JsonObject obj) {
+        if (obj == null || obj.size() == 0) return null;
+        String initial = string(obj, "initial_state");
+        JsonObject statesObj = optionalObject(obj, "states");
+        if (statesObj == null || statesObj.size() == 0) {
+            throw new IllegalArgumentException("state_machine requires non-empty states object");
+        }
+        var states = new LinkedHashMap<String, SceneStateMachine.StateNode>();
+        for (var entry : statesObj.entrySet()) {
+            String name = entry.getKey();
+            if (!entry.getValue().isJsonObject()) throw new IllegalArgumentException("Expected object for state " + name);
+            JsonObject st = entry.getValue().getAsJsonObject();
+            String sceneRef = optionalString(st, "scene");
+            SceneId stateScene = sceneRef.isEmpty() ? owner
+                    : (sceneRef.contains("#")
+                        ? new SceneId(sceneRef.substring(0, sceneRef.indexOf('#')), sceneRef.substring(sceneRef.indexOf('#') + 1))
+                        : new SceneId(owner.file(), sceneRef));
+            SceneStateMachine.PlaybackMode mode = SceneStateMachine.PlaybackMode.parse(optionalString(st, "playback_mode"));
+            int maxLoops = (int) Math.round(optionalDouble(st, "max_loops", 0.0));
+            double maxDuration = optionalDouble(st, "max_duration", 0.0);
+
+            var qtes = new ArrayList<SceneStateMachine.QteWindow>();
+            JsonArray qteArr = optionalArray(st, "qte_windows");
+            if (qteArr != null) {
+                for (JsonElement qEl : qteArr) {
+                    JsonObject qObj = qEl.getAsJsonObject();
+                    qtes.add(new SceneStateMachine.QteWindow(
+                            string(qObj, "id"),
+                            string(qObj, "input_key"),
+                            SceneStateMachine.QteMode.parse(optionalString(qObj, "mode")),
+                            finiteNumber(qObj.get("start"), "qte.start"),
+                            finiteNumber(qObj.get("end"), "qte.end"),
+                            optionalDouble(qObj, "target_value", 1.0),
+                            optionalString(qObj, "success_state"),
+                            optionalString(qObj, "fail_state"),
+                            optionalDouble(qObj, "crossfade_seconds", 0.15),
+                            SceneBlend.Curve.parse(optionalString(qObj, "curve"))));
+                }
+            }
+
+            var transitions = new ArrayList<SceneStateMachine.Transition>();
+            JsonArray trArr = optionalArray(st, "transitions");
+            if (trArr != null) {
+                for (JsonElement trEl : trArr) {
+                    JsonObject trObj = trEl.getAsJsonObject();
+                    transitions.add(new SceneStateMachine.Transition(
+                            SceneStateMachine.TransitionTrigger.parse(string(trObj, "trigger")),
+                            optionalString(trObj, "marker"),
+                            optionalDouble(trObj, "start", 0.0),
+                            optionalDouble(trObj, "end", 0.0),
+                            optionalString(trObj, "condition"),
+                            optionalString(trObj, "target_state"),
+                            optionalDouble(trObj, "crossfade_seconds", 0.15),
+                            SceneBlend.Curve.parse(optionalString(trObj, "curve")),
+                            optionalBoolean(trObj, "push_stack", false),
+                            optionalBoolean(trObj, "pop_stack", false)));
+                }
+            }
+            states.put(name, new SceneStateMachine.StateNode(name, stateScene, mode, maxLoops, maxDuration, qtes, transitions));
+        }
+        return new SceneStateMachine.Definition(initial, states);
     }
 
     private static List<IkConstraint.Spec> readIkConstraints(JsonArray array, String role) {

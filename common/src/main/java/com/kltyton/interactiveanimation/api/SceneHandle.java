@@ -1,6 +1,7 @@
 package com.kltyton.interactiveanimation.api;
 
 import java.util.Map;
+import java.util.UUID;
 import net.minecraft.world.entity.Entity;
 
 public interface SceneHandle {
@@ -14,6 +15,10 @@ public interface SceneHandle {
     void follow(String role, Entity carrier);
 
     default SceneId sceneId() {
+        return null;
+    }
+
+    default UUID sessionId() {
         return null;
     }
 
@@ -31,5 +36,35 @@ public interface SceneHandle {
 
     default void detachRole(String role) {
         throw new UnsupportedOperationException("Detaching individual roles is not supported by this scene handle");
+    }
+
+    /** Dynamically binds or replaces an entity/item/block on an existing role mid-scene. */
+    default void replaceRole(String role, Object newBinding) {
+        throw new UnsupportedOperationException("Dynamic role replacement is not supported by this scene handle");
+    }
+
+    /** Spawns a scene-owned virtual prop attached to a participant socket. */
+    default void spawnProp(SceneProp.Spec spec) {
+        throw new UnsupportedOperationException("Scene props are not supported by this scene handle");
+    }
+
+    /** Smoothly transfers an active virtual prop to another role/socket. */
+    default void transferProp(SceneProp.Transfer transfer) {
+        throw new UnsupportedOperationException("Scene prop transfer is not supported by this scene handle");
+    }
+
+    /** Releases an active virtual prop (optionally spawning an ItemEntity drop in the world). */
+    default void releaseProp(String propId, boolean dropInWorld) {
+        throw new UnsupportedOperationException("Scene prop release is not supported by this scene handle");
+    }
+
+    /** Pushes an interrupt sub-state on a state-machine-backed scene. */
+    default void pushInterruptState(String stateName, double crossfadeSeconds, SceneBlend.Curve curve) {
+        throw new UnsupportedOperationException("State machine interrupt push is not supported by this scene handle");
+    }
+
+    /** Returns the active state name when driven by a {@link SceneStateMachine}, or {@code null}. */
+    default String currentStateName() {
+        return null;
     }
 }

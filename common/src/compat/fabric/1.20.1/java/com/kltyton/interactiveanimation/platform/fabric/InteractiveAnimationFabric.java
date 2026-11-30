@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.platform.fabric;
 
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
 import com.kltyton.interactiveanimation.scene.playback.ServerScenes;
@@ -15,6 +16,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 public final class InteractiveAnimationFabric implements ModInitializer {
     static final ResourceLocation CHANNEL = new ResourceLocation("interactive_animation", "scene");
+    static final ResourceLocation CLIENT_CHANNEL = new ResourceLocation("interactive_animation", "scene_input");
 
     @Override
     public void onInitialize() {
@@ -30,6 +32,10 @@ public final class InteractiveAnimationFabric implements ModInitializer {
                 packet.write(buffer);
                 ServerPlayNetworking.send(player, CHANNEL, buffer);
             }
+        });
+        ServerPlayNetworking.registerGlobalReceiver(CLIENT_CHANNEL, (server, player, handler, buffer, response) -> {
+            SceneClientPacket packet = SceneClientPacket.read(buffer);
+            server.execute(() -> ServerScenes.handleClientPacket(player, packet));
         });
         ServerTickEvents.END_SERVER_TICK.register(ServerScenes::tick);
         ServerLifecycleEvents.SERVER_STOPPING.register(ServerScenes::shutdown);

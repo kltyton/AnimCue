@@ -1,12 +1,17 @@
 package com.kltyton.interactiveanimation.platform.neoforge;
 
+import com.kltyton.interactiveanimation.client.input.SceneInputReporter;
 import com.kltyton.interactiveanimation.client.playback.ClientScenes;
+import com.kltyton.interactiveanimation.scene.network.MinecraftSceneClientPayload;
 import com.kltyton.interactiveanimation.scene.network.MinecraftScenePayload;
+import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
+import com.kltyton.interactiveanimation.scene.network.SceneClientTransport;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
-import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
 final class InteractiveAnimationNeoClient {
@@ -18,6 +23,18 @@ final class InteractiveAnimationNeoClient {
             com.kltyton.interactiveanimation.client.compat.pal.PalScenes.initialize(
                     mods.isLoaded("playeranimationlibrarymorerotation"));
         }
+        SceneInputReporter.install(new SceneClientTransport() {
+            @Override
+            public boolean available() {
+                return Minecraft.getInstance().getConnection() != null;
+            }
+
+            @Override
+            public void sendToServer(SceneClientPacket packet) {
+                var conn = Minecraft.getInstance().getConnection();
+                if (conn != null) conn.send(new ServerboundCustomPayloadPacket(new MinecraftSceneClientPayload(packet)));
+            }
+        });
         events.addListener((RegisterClientReloadListenersEvent event) ->
                 event.registerReloadListener((ResourceManagerReloadListener) ClientScenes::reload));
         NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> ClientScenes.tick(Minecraft.getInstance()));

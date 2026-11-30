@@ -1,0 +1,191 @@
+{
+  "format_version": "1.8.0",
+  "animations": {
+    "animation.combat.takedown_grab": {
+      "animation_length": 1.6,
+      "bones": {},
+      "timeline": {
+        "0.35": "contact",
+        "1.20": "finisher_hit"
+      }
+    },
+    "animation.combat.struggle_loop": {
+      "animation_length": 1.0,
+      "bones": {}
+    },
+    "animation.combat.escape_out": {
+      "animation_length": 0.6,
+      "bones": {}
+    }
+  },
+  "interactive_animation:interactions": {
+    "animation.combat.takedown_grab": {
+      "match": {
+        "sector": "back",
+        "distance": [0.4, 3.0],
+        "elevation_delta": [-1.2, 1.2],
+        "target_height": [0.8, 2.8],
+        "require_environment": ["on_ground", "no_hazard"],
+        "min_ceiling_clearance": 2.2,
+        "priority": 20,
+        "weight": 1.25
+      },
+      "blend": {
+        "in": { "seconds": 0.15, "curve": "smoothstep" },
+        "out": { "seconds": 0.2, "curve": "ease_out_quad", "mode": "post_release" }
+      },
+      "sockets": {
+        "victim_collar_left": {
+          "role": "victim",
+          "bone": "body",
+          "offset": [4, 6, 3],
+          "rotation": [0, 15, 0]
+        },
+        "attacker_belt_holster": {
+          "role": "attacker",
+          "bone": "body",
+          "offset": [-5, -2, 0],
+          "rotation": [0, 0, -20]
+        }
+      },
+      "props": [
+        {
+          "id": "combat_dagger",
+          "type": "item",
+          "asset": "minecraft:iron_sword",
+          "attach_role": "attacker",
+          "attach_socket": "right_hand",
+          "offset": [0, -1, 2],
+          "rotation": [0, 0, 0],
+          "scale": [1, 1, 1]
+        }
+      ],
+      "anchors": {
+        "victim_back_stand": {
+          "role": "victim",
+          "semantic": "back",
+          "clearance": true,
+          "margin": 0.15,
+          "ground_snap": true
+        },
+        "victim_collar_grip": {
+          "role": "victim",
+          "socket": "victim_collar_left",
+          "fallback": "neck"
+        },
+        "victim_head": {
+          "role": "victim",
+          "bone": "head",
+          "fallback": "eye"
+        }
+      },
+      "state_machine": {
+        "initial_state": "grab_entry",
+        "states": {
+          "grab_entry": {
+            "scene": "animation.combat.takedown_grab",
+            "playback_mode": "once",
+            "transitions": [
+              { "trigger": "on_marker", "marker": "contact", "condition": "can_struggle", "target_state": "struggle", "crossfade_seconds": 0.12 }
+            ]
+          },
+          "struggle": {
+            "scene": "animation.combat.struggle_loop",
+            "playback_mode": "looping",
+            "max_loops": 3,
+            "max_duration": 3.0,
+            "qte_windows": [
+              {
+                "id": "break_free",
+                "input_key": "struggle",
+                "mode": "mash_count",
+                "start": 0.1,
+                "end": 0.95,
+                "target_value": 5,
+                "success_state": "escaped",
+                "fail_state": "grab_entry",
+                "crossfade_seconds": 0.15
+              }
+            ],
+            "transitions": [
+              { "trigger": "on_timeout", "target_state": "grab_entry", "crossfade_seconds": 0.15 }
+            ]
+          },
+          "escaped": {
+            "scene": "animation.combat.escape_out",
+            "playback_mode": "once"
+          }
+        }
+      },
+      "participants": [
+        {
+          "role": "attacker",
+          "type": "entity",
+          "id": "minecraft:player",
+          "bones": {
+            "interactive_animation:root": {
+              "position": { "0.0": [0, 0, -28], "0.35": [0, 0, -12], "1.6": [0, 0, -10] }
+            }
+          },
+          "motion_warping": [
+            {
+              "id": "backstab_approach",
+              "start": 0.0,
+              "end": 0.7,
+              "target": "victim_back_stand",
+              "mode": "hybrid_approach",
+              "axes": "xz",
+              "warp_yaw": true,
+              "collision": "detour",
+              "align_to_slope": true,
+              "sync_points": [
+                { "time": 0.35, "target": "victim_back_stand", "offset": [0, 0, 0.25], "align_yaw": true, "align_to_slope": true }
+              ]
+            }
+          ],
+          "ik": [
+            {
+              "id": "left_collar_grab",
+              "type": "two_bone",
+              "chain": ["left_arm"],
+              "target": "victim_collar_grip",
+              "pole_hint": [0.35, -0.7, -0.6],
+              "weight": { "0.15": 0.0, "0.35": 1.0, "1.3": 1.0, "1.5": 0.0 }
+            },
+            {
+              "id": "aim_victim",
+              "type": "aim",
+              "chain": ["body", "head"],
+              "weights": [0.35, 0.65],
+              "target": "victim_head",
+              "max_yaw": 70,
+              "max_pitch": 55
+            }
+          ]
+        },
+        {
+          "role": "victim",
+          "type": "entity",
+          "id": "minecraft:zombie",
+          "bones": {
+            "interactive_animation:root": {
+              "position": { "0.0": [0, 0, 0], "1.6": [0, 0, 0] }
+            }
+          }
+        }
+      ]
+    },
+    "animation.combat.struggle_loop": {
+      "participants": [
+        { "role": "attacker", "type": "entity", "id": "minecraft:player", "bones": { "interactive_animation:root": { "position": { "0.0": [0, 0, -12], "1.0": [0, 0, -12] } } } },
+        { "role": "victim", "type": "entity", "id": "minecraft:zombie", "bones": { "interactive_animation:root": { "position": { "0.0": [0, 0, 0], "1.0": [0, 0, 0] } } } }
+      ]
+    },
+    "animation.combat.escape_out": {
+      "participants": [
+        { "role": "attacker", "type": "entity", "id": "minecraft:player", "bones": { "interactive_animation:root": { "position": { "0.0": [0, 0, -12], "0.6": [0, 0, -24] } } } },
+        { "role": "victim", "type": "entity", "id": "minecraft:zombie", "bones": { "interactive_animation:root": { "position": { "0.0": [0, 0, 0], "0.6": [0, 0, 14] } } } }
+      ]
+    }
+  }
+}

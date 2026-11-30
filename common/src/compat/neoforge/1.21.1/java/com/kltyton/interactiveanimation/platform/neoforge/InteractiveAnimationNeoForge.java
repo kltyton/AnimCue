@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.platform.neoforge;
 
+import com.kltyton.interactiveanimation.scene.network.MinecraftSceneClientPayload;
 import com.kltyton.interactiveanimation.scene.network.MinecraftScenePayload;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
@@ -52,7 +53,14 @@ public final class InteractiveAnimationNeoForge {
     }
 
     private void packets(RegisterPayloadHandlersEvent event) {
-        event.registrar("1").optional().playToClient(MinecraftScenePayload.TYPE, MinecraftScenePayload.CODEC,
+        var registrar = event.registrar("1").optional();
+        registrar.playToClient(MinecraftScenePayload.TYPE, MinecraftScenePayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> InteractiveAnimationNeoClient.receive(payload)));
+        registrar.playToServer(MinecraftSceneClientPayload.TYPE, MinecraftSceneClientPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player() instanceof ServerPlayer sp) {
+                        ServerScenes.handleClientPacket(sp, payload.packet());
+                    }
+                }));
     }
 }

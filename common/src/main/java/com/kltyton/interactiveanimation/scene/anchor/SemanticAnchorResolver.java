@@ -1,8 +1,11 @@
 package com.kltyton.interactiveanimation.scene.anchor;
 
+import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.api.SocketRegistry;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.scene.compat.EntityMetricsCompat;
+import com.kltyton.interactiveanimation.scene.terrain.TerrainSensor;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -27,6 +30,13 @@ public final class SemanticAnchorResolver {
         return new TargetAnchor.TargetMetrics(width, height, eyeHeight, scaleRatio, Math.min(0.25, width * 0.12));
     }
 
+    public static TargetAnchor.Transform resolve(Entity target, TargetAnchor.SemanticPoint point) {
+        if (target == null || point == null) return null;
+        float yaw = target instanceof LivingEntity living ? living.yBodyRot : target.getYRot();
+        return resolveGeometric(target.position(), yaw, metricsOf(target), target.getType(),
+                TargetAnchor.Spec.semantic("_inline", "_inline", point), 0.6);
+    }
+
     public static TargetAnchor.Transform resolve(Entity target, Entity requester, TargetAnchor.Spec spec) {
         if (spec == null) return null;
         if (spec.explicitPosition() != null) {
@@ -34,9 +44,29 @@ public final class SemanticAnchorResolver {
             return TargetAnchor.Transform.explicit(spec.explicitPosition(), yaw);
         }
         if (target == null) return null;
+        if (spec.socket() != null && !spec.socket().isBlank()) {
+            SceneSocket.Transform sock = SocketRegistry.resolveEntitySocket(target, spec.socket(), 1.0F);
+            if (sock != null) {
+                if (spec.boneOffset() != null && spec.boneOffset().lengthSqr() > 1e-10) {
+                    sock = sock.composeLocal(spec.boneOffset().scale(1.0 / PIXELS_PER_BLOCK), Vec3.ZERO);
+                }
+                return sock.toAnchorTransform(metricsOf(target), TargetAnchor.ResolutionTier.SEMANTIC_BODY);
+            }
+        }
         float yaw = target instanceof LivingEntity living ? living.yBodyRot : target.getYRot();
         double requesterWidth = requester == null ? 0.6 : Math.max(0.1, requester.getBbWidth());
-        return resolveGeometric(target.position(), yaw, metricsOf(target), target.getType(), spec, requesterWidth);
+        TargetAnchor.Transform resolved = resolveGeometric(target.position(), yaw, metricsOf(target), target.getType(), spec, requesterWidth);
+        if (spec.groundSnap() && target.level() != null && resolved != null) {
+            double snappedY = TerrainSensor.sampleGroundY(target.level(), resolved.position().x, resolved.position().y,
+                    resolved.position().z, 1.25, 2.0);
+            if (!Double.isNaN(snappedY)) {
+                resolved = new TargetAnchor.Transform(
+                        new Vec3(resolved.position().x, snappedY, resolved.position().z),
+                        resolved.orientation(), resolved.yaw(), resolved.surfaceNormal(),
+                        resolved.metrics(), resolved.tier());
+            }
+        }
+        return resolved;
     }
 
     /** Pure geometric resolution without requiring a live MC world (used on both runtime & unit tests). */

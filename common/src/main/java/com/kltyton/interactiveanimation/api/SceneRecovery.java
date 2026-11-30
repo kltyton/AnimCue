@@ -22,6 +22,7 @@ public final class SceneRecovery {
         CARRIER_LOST,
         SUBJECT_INVALID,
         CLIENT_TIMEOUT,
+        PREEMPTED,
         CANCELLED
     }
 

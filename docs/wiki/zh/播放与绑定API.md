@@ -180,3 +180,13 @@ AnimationControls.register(MyModEntities.CUSTOM_BOSS.get(), (entity, controls) -
     };
 });
 ```
+
+---
+
+## 高级运行时与生态扩展 API
+
+- **动态场景匹配（`SceneMatcher` / `InteractiveScenes.playMatched`）**：从候选场景列表（或通过 `SceneMatcher.fromRegisteredAssets(...)` 读取 JSON `match` 块）中按方位、距离、体型与三维地形特征自动评分并起播最优场景。
+- **优先级抢占与空间避障（`PlaybackOptions`）**：通过 `.priority(ScenePriority.Config.preemptLower(ScenePriority.FINISHER))` 支持高优先级场景安全抢占冲突场景；通过 `.smartRelocate(SpatialPlacementSolver.Options.DEFAULT)` 在靠墙时自动旋转/平移整套场景寻找可用净空；通过 `.groundSnap(true)` 启用三维台阶/半砖贴地。
+- **客户端零延迟预测与回滚**：客户端调用 `ClientScenes.predictLocal(...)` 零延迟起播并获取 `predictionId`，服务端在 `PlaybackOptions.prediction(predictionId)` 中传入以无缝晋升，或调用 `InteractiveScenes.rejectPrediction(player, predictionId)` 触发客户端平滑回滚。
+- **状态机与动态道具/角色热插拔（`SceneHandle`）**：提供 `replaceRole`、`spawnProp`、`transferProp`、`releaseProp`、`pushInterruptState` 与 `currentStateName`；客户端通过 `ClientScenes.reportInput(key, action)` 上报 QTE 按键。
+- **通用 Socket 与生态 SPI**：通过 `SocketRegistry` 注册实体/物品/方块 6DoF 挂点；通过 `CombatBridgeRegistry` 与 `WorldFrameRegistry` 接入战斗 Mod 与移动参考系（内置 Epic Fight、Better Combat、TaCZ、Valkyrien Skies 2、Create 与 Superb Warfare 的零反射可选软兼容）。

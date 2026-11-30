@@ -1,8 +1,11 @@
 package com.kltyton.interactiveanimation.client.anchor;
 
+import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.client.socket.ClientSocketResolver;
 import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
 import com.kltyton.interactiveanimation.scene.anchor.TargetAnchorRegistry;
+import java.util.Map;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
@@ -16,6 +19,12 @@ public final class ClientAnchorResolver {
 
     public static TargetAnchor.Transform resolve(Entity target, Entity requester, TargetAnchor.Spec spec,
                                                  TargetAnchor.Provider customProvider, String requesterRole, double seconds) {
+        return resolve(target, requester, spec, customProvider, requesterRole, seconds, Map.of());
+    }
+
+    public static TargetAnchor.Transform resolve(Entity target, Entity requester, TargetAnchor.Spec spec,
+                                                 TargetAnchor.Provider customProvider, String requesterRole, double seconds,
+                                                 Map<String, SceneSocket.Spec> sceneSockets) {
         if (customProvider != null) {
             TargetAnchor.Transform provided = customProvider.resolve(
                     new TargetAnchor.Context(spec != null ? spec.id() : "", requesterRole, requester, target, seconds));
@@ -24,6 +33,15 @@ public final class ClientAnchorResolver {
         if (spec == null) return null;
         if (spec.explicitPosition() != null) {
             return SemanticAnchorResolver.resolve(target, requester, spec);
+        }
+        if (target != null && spec.socket() != null && !spec.socket().isBlank()) {
+            SceneSocket.Transform sock = ClientSocketResolver.resolve(target, spec.socket(), sceneSockets, 1.0F);
+            if (sock != null) {
+                if (spec.boneOffset() != null && spec.boneOffset().lengthSqr() > 1e-10) {
+                    sock = sock.composeLocal(spec.boneOffset().scale(1.0 / PIXELS_PER_BLOCK), Vec3.ZERO);
+                }
+                return sock.toAnchorTransform(SemanticAnchorResolver.metricsOf(target), TargetAnchor.ResolutionTier.LIVE_BONE);
+            }
         }
         if (target != null && spec.bone() != null && !spec.bone().isBlank() && !spec.clearance()) {
             String resolvedBone = TargetAnchorRegistry.resolveBoneAlias(target.getType(), spec.bone());

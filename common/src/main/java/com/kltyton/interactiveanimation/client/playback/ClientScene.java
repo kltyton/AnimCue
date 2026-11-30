@@ -10,7 +10,9 @@ import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
+import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.SceneSubject;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.client.anchor.ClientAnchorResolver;
@@ -19,6 +21,7 @@ import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator
 import com.kltyton.interactiveanimation.client.network.PoseErrorSmoother;
 import com.kltyton.interactiveanimation.client.network.PoseHistoryBuffer;
 import com.kltyton.interactiveanimation.client.render.PlayerPoseOwnership;
+import com.kltyton.interactiveanimation.client.socket.ClientSocketResolver;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
@@ -29,8 +32,10 @@ import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.playback.RoleMotion;
 import com.kltyton.interactiveanimation.scene.playback.SceneCollision;
 import com.kltyton.interactiveanimation.scene.playback.SceneEffectDispatcher;
+import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
 import com.mojang.logging.LogUtils;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -55,6 +60,8 @@ public final class ClientScene implements SceneHandle {
     private final Map<String, BoneTrack> primaryBones = new LinkedHashMap<>();
     private final Set<String> primaryMissing = ClientActor.diagnostics();
     private final Map<String, TargetAnchor.Provider> dynamicAnchors = new HashMap<>();
+    private final ScenePropManager propManager = new ScenePropManager();
+    private UUID sessionId;
 
     private SceneDefinition definition;
     private ScenePacket.Start remote;
@@ -89,6 +96,12 @@ public final class ClientScene implements SceneHandle {
     private SceneBlend.Curve crossfadeCurve = SceneBlend.Curve.SMOOTHSTEP;
 
     ClientScene(ClientLevel level, SceneDefinition definition, SceneSubject subject, Bindings bindings, PlaybackOptions options) {
+        this(level, definition, subject, bindings, options, UUID.randomUUID());
+    }
+
+    ClientScene(ClientLevel level, SceneDefinition definition, SceneSubject subject, Bindings bindings,
+                PlaybackOptions options, UUID sessionId) {
+        this.sessionId = sessionId;
         this.level = level;
         this.definition = definition;
         this.subject = subject;
@@ -110,6 +123,11 @@ public final class ClientScene implements SceneHandle {
     }
 
     ClientScene(ClientLevel level, SceneDefinition definition, ScenePacket.Start remote, ScenePacket.Frame frame) {
+        this(level, definition, remote, frame, UUID.randomUUID());
+    }
+
+    ClientScene(ClientLevel level, SceneDefinition definition, ScenePacket.Start remote, ScenePacket.Frame frame, UUID sessionId) {
+        this.sessionId = sessionId;
         this.level = level;
         this.definition = definition;
         this.remote = remote;
@@ -209,6 +227,86 @@ public final class ClientScene implements SceneHandle {
         before = null;
         current = null;
         accept(frame);
+    }
+
+    void promoteFromPrediction(SceneDefinition authDef, ScenePacket.Start authStart,
+                               ScenePacket.Frame authFrame, UUID authSessionId) {
+        double sampleTime = currentSampleSeconds(0.0F);
+        Map<Integer, BoneTrack.Pose> predictedPoses = new HashMap<>();
+        for (Role role : roles.values()) {
+            predictedPoses.put(role.index, sampleRolePose(role, 0.0F));
+        }
+        this.sessionId = authSessionId;
+        this.definition = authDef;
+        this.remote = authStart;
+        this.blendConfig = authStart.blend() != null && authStart.blend().active() ? authStart.blend() : authDef.blend();
+        this.staleTimeoutTicks = authStart.clientStaleTimeoutTicks();
+        this.compensator = new ClientTimelineCompensator(authDef.length(), authStart.latencyCompensationScale());
+        this.postReleaseBlendOut = false;
+
+        roles.clear();
+        var participants = authDef.participants();
+        for (int index = 0; index < participants.size(); index++) {
+            var participant = participants.get(index);
+            var binding = authStart.roles().get(index);
+            Object visual = binding.item() == null ? binding.block() : binding.item();
+            roles.put(participant.role(), new Role(index, participant, visual, binding.entityId(),
+                    binding.driven(), binding.bones()));
+        }
+        history.reset();
+        errorSmoother.clear();
+        before = null;
+        current = null;
+        accept(authFrame);
+        for (Role role : roles.values()) {
+            BoneTrack.Pose prev = predictedPoses.get(role.index);
+            if (prev != null && role.index < authFrame.poses().size()) {
+                errorSmoother.recordDiscontinuity(role.index, prev, authFrame.poses().get(role.index));
+            }
+        }
+    }
+
+    void acceptRoleMutation(ScenePacket.RoleMutation mutation) {
+        if (mutation == null) return;
+        Role existing = roles.get(mutation.roleName());
+        if (existing == null) return;
+        var b = mutation.replacement();
+        Object visual = b.item() == null ? b.block() : b.item();
+        roles.put(mutation.roleName(), new Role(existing.index, existing.participant, visual,
+                b.entityId(), b.driven(), b.bones()));
+    }
+
+    void acceptPropMutation(ScenePacket.PropMutation mutation) {
+        if (mutation == null) return;
+        double now = currentSampleSeconds(0.0F);
+        switch (mutation.op()) {
+            case SPAWN -> propManager.spawn(new SceneProp.Spec(
+                    mutation.propId(), mutation.item(), mutation.block(),
+                    mutation.attachRole(), mutation.attachSocket(),
+                    mutation.offsetPx(), mutation.rotationDeg(), mutation.scale()));
+            case TRANSFER -> propManager.transfer(
+                    new SceneProp.Transfer(mutation.propId(), mutation.attachRole(),
+                            mutation.attachSocket(), mutation.blendSeconds()),
+                    now, this::resolveClientSocket);
+            case RELEASE -> propManager.release(mutation.propId());
+        }
+    }
+
+    boolean involvesEntity(int entityId) {
+        if (subjectId() == entityId) return true;
+        for (Role role : roles.values()) {
+            Entity e = role.entity();
+            if (e != null && e.getId() == entityId && !isRoleDetached(role)) return true;
+        }
+        return false;
+    }
+
+    private SceneSocket.Transform resolveClientSocket(String roleName, String socketId) {
+        Role target = roles.get(roleName);
+        if (target == null || isRoleDetached(target)) return null;
+        Entity entity = target.entity();
+        if (entity == null) return null;
+        return ClientSocketResolver.resolve(entity, socketId, definition.sockets(), 0.0F);
     }
 
     void acceptStop(ScenePacket.Stop stop) {
@@ -493,6 +591,13 @@ public final class ClientScene implements SceneHandle {
                 }
             }
         }
+        for (SceneSocket.Spec sock : definition.sockets().values()) {
+            Role role = roles.get(sock.role());
+            Entity entity = role == null || isRoleDetached(role) ? null : role.entity();
+            if (entity != null && sock.bone() != null && !sock.bone().isBlank()) {
+                entityBones.computeIfAbsent(entity.getId(), ignored -> new java.util.HashSet<>()).add(sock.bone());
+            }
+        }
     }
 
     ClientActor actor(Entity entity, float partialTick) {
@@ -534,6 +639,20 @@ public final class ClientScene implements SceneHandle {
             Entity entity = role.entity();
             if (entity != null ? !submitted.test(entity) : role.entityId < 0) {
                 result.add(role.actor(partialTick));
+            }
+        }
+        if (!propManager.isEmpty()) {
+            double t = currentSampleSeconds(partialTick);
+            for (ScenePropManager.ActiveProp prop : propManager.all()) {
+                Object visual = prop.spec().item() != null ? prop.spec().item() : prop.spec().block();
+                if (visual == null) continue;
+                SceneSocket.Transform tr = prop.evaluateWorldTransform(t, this::resolveClientSocket);
+                if (tr == null) continue;
+                org.joml.Vector3f eulerRad = tr.orientation().getEulerAnglesYXZ(new org.joml.Vector3f());
+                Vec3 rotDeg = new Vec3(Math.toDegrees(eulerRad.x), Math.toDegrees(eulerRad.y), Math.toDegrees(eulerRad.z));
+                var pose = new BoneTrack.Pose(tr.position(), rotDeg, prop.spec().scale());
+                result.add(new ClientActor("prop:" + prop.id(), visual, null, false, pose, t,
+                        Map.of(), ClientActor.diagnostics(), BlendEvaluator.Weights.FULL, Map.of()));
             }
         }
     }
@@ -613,7 +732,7 @@ public final class ClientScene implements SceneHandle {
             if (targetRole != null && !isRoleDetached(targetRole)) targetEntity = targetRole.entity();
         }
         TargetAnchor.Transform resolved = ClientAnchorResolver.resolve(
-                targetEntity, requester.entity(), spec, provider, requester.participant.role(), atSeconds);
+                targetEntity, requester.entity(), spec, provider, requester.participant.role(), atSeconds, definition.sockets());
         if (resolved != null) return resolved;
         Role direct = roles.get(anchorId);
         if (direct != null && !isRoleDetached(direct) && direct.entity() != null) {
@@ -664,6 +783,7 @@ public final class ClientScene implements SceneHandle {
 
     @Override public State state() { return state; }
     @Override public SceneId sceneId() { return definition.id(); }
+    @Override public UUID sessionId() { return sessionId; }
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
 
     @Override

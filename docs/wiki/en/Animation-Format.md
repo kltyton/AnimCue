@@ -176,3 +176,7 @@ Alongside `participants` and `camera`, scenes may optionally declare:
 - **`ik`** (per participant): Post-animation inverse kinematics (`two_bone`, `aim`, `fabrik`) driven by scalar weight curves and dynamic anchors. Single-bone humanoid limbs automatically upgrade to virtual two-bone bend IK when PAL / PlayerAnimator + bendy-lib is installed, and gracefully fall back to aim + bounded shoulder reach on pure vanilla models.
 - **`branches`**: Runtime conditional branching (`trigger`: `marker`, `window`, `end`) with priority ordering, seamless control-lease continuity, and crossfade (`blend_seconds`).
 - **`blend`**: Smooth `in` and `out` transitions (`linear`, `smoothstep`, `cubic_in_out`, `ease_out_quad`) supporting `tail_fade` and non-blocking `post_release` blend-out.
+- **`match`**: Dynamic scene matching metadata (`sector`, `distance`, `elevation_delta`, `target_height`, `scale_ratio`, `target_entities`, `require_environment` / `forbid_environment`, `min_ceiling_clearance`, `priority`, `weight`).
+- **`state_machine`**: Multi-state graph with `once` / `looping` states (`max_loops`, `max_duration`), `qte_windows` (`single_press`, `hold_duration`, `mash_count`), and `transitions` supporting `push_stack` / `pop_stack` interrupt sub-states.
+- **`sockets` & `props`**: 6DoF named sockets (also referenced via `anchors.<id>.socket`) and scene-owned virtual props capable of smooth socket-to-socket transfers.
+- **Extended `motion_warping`**: Multi-stage `sync_points`, `align_to_slope` pitch alignment, and `collision: "detour"` local obstacle steering.

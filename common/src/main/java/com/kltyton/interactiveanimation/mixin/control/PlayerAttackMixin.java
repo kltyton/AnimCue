@@ -1,6 +1,7 @@
 package com.kltyton.interactiveanimation.mixin.control;
 
 import com.kltyton.interactiveanimation.api.AnimationControls;
+import com.kltyton.interactiveanimation.scene.compat.ecosystem.BetterCombatAttackTracker;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -14,7 +15,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 abstract class PlayerAttackMixin {
     @Inject(method = "attack", at = @At("HEAD"), cancellable = true)
     private void interactiveAnimation$lockAttack(Entity target, CallbackInfo callback) {
-        if (AnimationControls.state((Player) (Object) this).attacks()) callback.cancel();
+        Player self = (Player) (Object) this;
+        if (AnimationControls.state(self).attacks()) {
+            callback.cancel();
+            return;
+        }
+        if (!self.level().isClientSide()) {
+            BetterCombatAttackTracker.recordServerAttack(self);
+        }
     }
 
     @Inject(method = "interactOn", at = @At("HEAD"), cancellable = true)

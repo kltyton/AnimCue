@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.platform.fabric;
 
+import com.kltyton.interactiveanimation.scene.network.MinecraftSceneClientPayload;
 import com.kltyton.interactiveanimation.scene.network.MinecraftScenePayload;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
@@ -18,6 +19,7 @@ public final class InteractiveAnimationFabric implements ModInitializer {
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.playS2C().register(MinecraftScenePayload.TYPE, MinecraftScenePayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(MinecraftSceneClientPayload.TYPE, MinecraftSceneClientPayload.CODEC);
 
         ServerScenes.install(new SceneTransport() {
             @Override
@@ -30,6 +32,8 @@ public final class InteractiveAnimationFabric implements ModInitializer {
                 ServerPlayNetworking.send(player, new MinecraftScenePayload(packet));
             }
         });
+        ServerPlayNetworking.registerGlobalReceiver(MinecraftSceneClientPayload.TYPE, (payload, context) ->
+                context.server().execute(() -> ServerScenes.handleClientPacket(context.player(), payload.packet())));
         ServerTickEvents.END_SERVER_TICK.register(ServerScenes::tick);
         ServerLifecycleEvents.SERVER_STOPPING.register(ServerScenes::shutdown);
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> ServerScenes.onPlayerDisconnect(handler.getPlayer()));
