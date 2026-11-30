@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.api;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -39,6 +40,29 @@ public final class AnimationControls {
         Active released = controls.remove(owner);
         if (controls.isEmpty()) ACTIVE.remove(entity);
         if (released != null) released.custom.close();
+    }
+
+    /** Emergency recovery cleanup: releases every active control lease on a disconnected/removed entity. */
+    public static synchronized void releaseAll(Entity entity) {
+        if (entity == null) return;
+        var controls = ACTIVE.remove(entity);
+        if (controls == null) return;
+        for (Active active : new ArrayList<>(controls.values())) {
+            try {
+                active.custom.close();
+            } catch (RuntimeException ignored) {
+                // Keep releasing remaining leases during abnormal teardown.
+            }
+        }
+    }
+
+    /** Removes stale leases whose entities were already discarded or unloaded. */
+    public static synchronized void purgeRemoved() {
+        var stale = new ArrayList<Entity>();
+        for (Entity entity : ACTIVE.keySet()) {
+            if (entity.isRemoved() || !entity.isAlive()) stale.add(entity);
+        }
+        stale.forEach(AnimationControls::releaseAll);
     }
 
     public static synchronized Options state(Entity entity) {

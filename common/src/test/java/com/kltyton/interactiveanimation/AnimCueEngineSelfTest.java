@@ -1,0 +1,553 @@
+package com.kltyton.interactiveanimation;
+
+import com.kltyton.interactiveanimation.api.IkConstraint;
+import com.kltyton.interactiveanimation.api.MotionWarp;
+import com.kltyton.interactiveanimation.api.PlaybackOptions;
+import com.kltyton.interactiveanimation.api.SceneBlend;
+import com.kltyton.interactiveanimation.api.SceneBranch;
+import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneRecovery;
+import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
+import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
+import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator;
+import com.kltyton.interactiveanimation.client.network.PoseErrorSmoother;
+import com.kltyton.interactiveanimation.client.network.PoseHistoryBuffer;
+import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
+import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
+import com.kltyton.interactiveanimation.scene.asset.ScalarCurve;
+import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
+import com.kltyton.interactiveanimation.scene.asset.SceneReader;
+import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
+import com.kltyton.interactiveanimation.scene.blend.PoseSnapshot;
+import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.ik.AimIkSolver;
+import com.kltyton.interactiveanimation.scene.ik.FabrikSolver;
+import com.kltyton.interactiveanimation.scene.ik.IkMath;
+import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
+import com.kltyton.interactiveanimation.scene.ik.TwoBoneIkSolver;
+import com.kltyton.interactiveanimation.scene.ik.VirtualBendLimbSolver;
+import com.kltyton.interactiveanimation.scene.network.NetworkLatencyTracker;
+import com.kltyton.interactiveanimation.scene.network.ScenePacket;
+import com.kltyton.interactiveanimation.scene.recovery.SafePositionResolver;
+import com.kltyton.interactiveanimation.scene.recovery.SceneRecoveryGuard;
+import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
+import io.netty.buffer.Unpooled;
+import java.io.StringReader;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+
+/**
+ * Deterministic pure-Java verification suite covering all 7 new AnimCue subsystems
+ * (Motion Warping, Scene Recovery, Network Latency Compensation, Dynamic Target Anchors,
+ * Inverse Kinematics, Scene Branching, Scene Blending) plus 0.1.3 backward compatibility.
+ */
+public final class AnimCueEngineSelfTest {
+    private static int passed;
+
+    public static void main(String[] args) {
+        testJsonParsingAndBackwardCompat();
+        testDynamicTargetAnchors();
+        testMotionWarping();
+        testInverseKinematicsAndUniversalGrabTriad();
+        testSceneExceptionRecovery();
+        testNetworkLatencyCompensationAndPacketV2();
+        testSceneBranchingAndBlending();
+        System.out.println("ALL_TESTS_PASSED count=" + passed);
+    }
+
+    private static void testJsonParsingAndBackwardCompat() {
+        // 1. 0.1.3 legacy format without any new sections must parse identically.
+        String legacyJson = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": {
+                    "animation.legacy.test": {
+                      "animation_length": 1.0,
+                      "bones": {}
+                    }
+                  },
+                  "interactive_animation:interactions": {
+                    "animation.legacy.test": {
+                      "participants": [
+                        {
+                          "role": "actor",
+                          "type": "entity",
+                          "id": "minecraft:player",
+                          "bones": {
+                            "interactive_animation:root": {
+                              "position": { "0.0": [0, 0, 0], "1.0": [0, 0, 16] }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """;
+        var legacyMap = SceneReader.read("test:legacy.animation.json", new StringReader(legacyJson));
+        SceneDefinition legacy = legacyMap.get(new SceneId("test:legacy.animation.json", "animation.legacy.test"));
+        assertTrue(legacy != null, "Legacy 0.1.3 scene failed to parse");
+        assertTrue(legacy.anchors().isEmpty(), "Legacy scene should have empty anchors");
+        assertTrue(legacy.branches().isEmpty(), "Legacy scene should have empty branches");
+        assertTrue(!legacy.blend().active(), "Legacy scene should have inactive blend");
+        assertTrue(legacy.participants().get(0).motionWarping().isEmpty(), "Legacy participant should have empty warp");
+        assertTrue(legacy.participants().get(0).ikConstraints().isEmpty(), "Legacy participant should have empty ik");
+
+        // 2. Full 0.2.0 schema with all 5 new sections.
+        String fullJson = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": {
+                    "animation.universal.grab": {
+                      "animation_length": 1.2,
+                      "bones": {},
+                      "timeline": { "0.4": "check_counter" }
+                    }
+                  },
+                  "interactive_animation:interactions": {
+                    "animation.universal.grab": {
+                      "blend": {
+                        "in": { "seconds": 0.15, "curve": "smoothstep" },
+                        "out": { "seconds": 0.20, "curve": "ease_out_quad", "mode": "post_release" }
+                      },
+                      "anchors": {
+                        "victim_stand": { "role": "victim", "semantic": "front_chest", "clearance": true, "margin": 0.12, "ground_snap": true },
+                        "victim_right_grip": { "role": "victim", "bone": "right_arm", "offset": [0, -2, 2], "fallback": "right_shoulder" },
+                        "victim_head": { "role": "victim", "bone": "head", "fallback": "eye" }
+                      },
+                      "participants": [
+                        {
+                          "role": "attacker",
+                          "type": "entity",
+                          "id": "minecraft:player",
+                          "motion_warping": [
+                            { "id": "approach", "start": 0.0, "end": 0.35, "target": "victim_stand", "mode": "hybrid_approach", "axes": "xz", "warp_yaw": true }
+                          ],
+                          "ik": [
+                            { "id": "look", "type": "aim", "chain": ["torso", "head"], "weights": [0.35, 0.65], "target": "victim_head", "weight": { "0.0": 0.0, "0.2": 1.0, "1.0": 0.0 } },
+                            { "id": "right_hand", "type": "two_bone", "chain": ["right_arm"], "target": "victim_right_grip", "pole_hint": [-0.4, -0.3, -1.0], "weight": { "0.15": 0.0, "0.35": 1.0, "0.9": 1.0, "1.1": 0.0 } }
+                          ],
+                          "bones": {
+                            "interactive_animation:root": { "position": { "0.0": [0, 0, 0], "0.35": [0, 0, 24] } }
+                          }
+                        },
+                        {
+                          "role": "victim",
+                          "type": "entity",
+                          "id": "minecraft:zombie"
+                        }
+                      ],
+                      "branches": [
+                        { "id": "low_prio", "trigger": "marker", "marker": "check_counter", "condition": "a", "target": "animation.alt_a", "blend_seconds": 0.15, "priority": 1 },
+                        { "id": "high_prio", "trigger": "marker", "marker": "check_counter", "condition": "b", "target": "animation.alt_b", "blend_seconds": 0.2, "priority": 10 }
+                      ]
+                    }
+                  }
+                }
+                """;
+        SceneDefinition full = SceneReader.read("test:grab.animation.json", new StringReader(fullJson))
+                .get(new SceneId("test:grab.animation.json", "animation.universal.grab"));
+        assertTrue(full != null, "Full 0.2.0 scene failed to parse");
+        assertNear(0.15, full.blend().in().seconds(), 1e-6, "blend in seconds");
+        assertTrue(full.blend().outMode() == SceneBlend.OutMode.POST_RELEASE, "blend out mode");
+        assertTrue(full.anchors().size() == 3, "anchor count");
+        assertTrue(full.participants().get(0).motionWarping().size() == 1, "warp count");
+        assertTrue(full.participants().get(0).ikConstraints().size() == 2, "ik count");
+        assertTrue(full.branches().get(0).id().equals("high_prio"), "branches must sort descending by priority");
+
+        // 3. Counter-example: warp window exceeding animation_length must reject.
+        String invalidWarp = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": { "a": { "animation_length": 0.5, "bones": {} } },
+                  "interactive_animation:interactions": {
+                    "a": {
+                      "participants": [{
+                        "role": "p", "id": "minecraft:player",
+                        "motion_warping": [{ "id": "bad", "start": 0.0, "end": 0.8, "target": "t" }]
+                      }]
+                    }
+                  }
+                }
+                """;
+        assertThrows(() -> SceneReader.read("test:bad.json", new StringReader(invalidWarp)),
+                "Warp window exceeding animation_length must throw");
+        pass("JsonParsingAndBackwardCompat");
+    }
+
+    private static void testDynamicTargetAnchors() {
+        var babyZombie = new TargetAnchor.TargetMetrics(0.30, 0.98, 0.88, 0.54, 0.04);
+        var player = new TargetAnchor.TargetMetrics(0.60, 1.80, 1.62, 1.00, 0.07);
+        var ironGolem = new TargetAnchor.TargetMetrics(1.40, 2.70, 2.40, 1.50, 0.16);
+        var standSpec = TargetAnchor.Spec.standInFront("stand", "victim", 0.12, true);
+        var shoulderSpec = TargetAnchor.Spec.semantic("r_shoulder", "victim", TargetAnchor.SemanticPoint.RIGHT_SHOULDER);
+
+        Vec3 targetBase = new Vec3(10.0, 64.0, 20.0);
+        // Target facing South (yaw = 0, forward = +Z).
+        var standBaby = SemanticAnchorResolver.resolveGeometric(targetBase, 0.0F, babyZombie, null, standSpec, 0.60);
+        var standPlayer = SemanticAnchorResolver.resolveGeometric(targetBase, 0.0F, player, null, standSpec, 0.60);
+        var standGolem = SemanticAnchorResolver.resolveGeometric(targetBase, 0.0F, ironGolem, null, standSpec, 0.60);
+
+        double distBaby = standBaby.position().distanceTo(targetBase);
+        double distPlayer = standPlayer.position().distanceTo(targetBase);
+        double distGolem = standGolem.position().distanceTo(targetBase);
+        assertTrue(distBaby < distPlayer && distPlayer < distGolem,
+                "Clearance stand distance must scale with target body width: baby=" + distBaby
+                        + " player=" + distPlayer + " golem=" + distGolem);
+        assertNear(64.0, standGolem.position().y, 1e-6, "ground_snap should pin Y to target ground");
+        assertNear(180.0, Math.abs(standGolem.yaw()), 1e-3, "stand yaw should face back toward target");
+
+        var shBaby = SemanticAnchorResolver.resolveGeometric(targetBase, 0.0F, babyZombie, null, shoulderSpec, 0.60);
+        var shGolem = SemanticAnchorResolver.resolveGeometric(targetBase, 0.0F, ironGolem, null, shoulderSpec, 0.60);
+        assertTrue(shBaby.position().y < 65.0 && shGolem.position().y > 65.8,
+                "Shoulder height must reflect target stature");
+
+        // Tier-1 BoneTransformCache subscription, custom bone names, modern capture, & expiration test.
+        BoneTransformCache.clear();
+        BoneTransformCache.record(99, "head", new Vec3(1, 2, 3), new Quaternionf(), Vec3.ZERO);
+        assertTrue(BoneTransformCache.query(99, "head") == null, "Unsubscribed entity must not populate cache");
+        BoneTransformCache.setDetailedSubscriptions(Map.of(99, Set.of("head", "jaw")));
+        assertTrue(BoneTransformCache.subscribedBones(99).contains("jaw"), "Detailed subscription must expose custom bone names");
+        var mockHead = new net.minecraft.client.model.geom.ModelPart(List.of(), Map.of());
+        mockHead.x = 0.0F;
+        mockHead.y = 0.0F;
+        mockHead.z = 0.0F;
+        com.kltyton.interactiveanimation.client.render.ModelBones.captureSubscribedBones(
+                99, new Vec3(10.0, 64.0, 20.0), 0.0F, 1.0F,
+                name -> "head".equals(name) ? mockHead : null);
+        var capturedHead = BoneTransformCache.query(99, "head");
+        assertTrue(capturedHead != null, "Modern ModelBones capture must populate live bone cache");
+        assertNear(65.5, capturedHead.worldPosition().y, 1e-4, "Captured head Y should sit 1.5 blocks (24px) above feet");
+        for (int i = 0; i < 6; i++) BoneTransformCache.beginFrame();
+        assertTrue(BoneTransformCache.query(99, "head") == null, "Stale bone entry must expire");
+        BoneTransformCache.clear();
+
+        // GeckoLib 5 hierarchical child bone regression test (left_arm -> qa_tip rotated 120 deg).
+        Vec3 origin = new Vec3(10.0, 64.0, 20.0);
+        var armRest = new com.kltyton.interactiveanimation.scene.anchor.BoneHierarchyMath.BoneNode(
+                5.0F, 22.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F);
+        var tipNode = new com.kltyton.interactiveanimation.scene.anchor.BoneHierarchyMath.BoneNode(
+                5.0F, 10.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F);
+        var tipAtRest = com.kltyton.interactiveanimation.scene.anchor.BoneHierarchyMath.evaluateBedrockChain(
+                List.of(armRest, tipNode), origin, 0.0F, 1.0F);
+        assertNear(64.625, tipAtRest.position().y, 1e-4, "qa_tip at rest should be 10/16 = 0.625 above origin (0.75 below arm pivot)");
+
+        var armRotated120 = new com.kltyton.interactiveanimation.scene.anchor.BoneHierarchyMath.BoneNode(
+                5.0F, 22.0F, 0.0F, 0.0F, 0.0F, 0.0F, (float) Math.toRadians(120.0), 0.0F, 0.0F, 1.0F, 1.0F, 1.0F);
+        var tipAt120 = com.kltyton.interactiveanimation.scene.anchor.BoneHierarchyMath.evaluateBedrockChain(
+                List.of(armRotated120, tipNode), origin, 0.0F, 1.0F);
+        // 22/16 + (-0.75 * cos(120°)) = 1.375 + 0.375 = 1.75 above origin!
+        assertNear(65.75, tipAt120.position().y, 1e-4, "qa_tip must follow parent left_arm 120° rotation (+0.375 above pivot)");
+        assertNear(20.0 + 0.75 * Math.sin(Math.toRadians(120.0)), tipAt120.position().z, 1e-4,
+                "qa_tip Z must swing forward with parent arm rotation");
+        pass("DynamicTargetAnchors");
+    }
+
+    private static void testMotionWarping() {
+        // 1. HYBRID_APPROACH eliminates start teleport and hits moving target cleanly.
+        MotionWarp.Window approach = MotionWarp.Window.hybridApproach(
+                "approach", 0.0, 0.4, "target_stand", MotionWarp.AxisMask.XZ, true);
+        Vec3 realStart = new Vec3(2.5, 64.0, -1.5);
+        BoneTrack.Pose initPose = new BoneTrack.Pose(realStart, new Vec3(0.0, 25.0, 0.0), BoneTrack.UNIT_SCALE);
+        // Authored animation walks from (0,64,0) -> (0,64,2.0) along +Z over [0, 0.4], then stays at (0,64,2.0) to 1.0.
+        java.util.function.DoubleFunction<BoneTrack.Pose> authored = t -> {
+            double p = Math.min(1.0, Math.max(0.0, t / 0.4));
+            return new BoneTrack.Pose(new Vec3(0.0, 64.0, 2.0 * p), new Vec3(0.0, 0.0, 0.0), BoneTrack.UNIT_SCALE);
+        };
+        var solver = new MotionWarpSolver(List.of(approach), initPose, authored);
+        AtomicReference<MotionWarp.Target> movingTarget = new AtomicReference<>(
+                MotionWarp.Target.at(new Vec3(4.0, 64.0, 1.5), 160.0F));
+
+        BoneTrack.Pose atStart = solver.solve(0.0, authored, id -> movingTarget.get());
+        assertNear(realStart.x, atStart.position().x, 1e-4, "HYBRID_APPROACH must start at real X (zero teleport)");
+        assertNear(realStart.z, atStart.position().z, 1e-4, "HYBRID_APPROACH must start at real Z (zero teleport)");
+
+        // Target shifts mid-approach!
+        movingTarget.set(MotionWarp.Target.at(new Vec3(4.3, 64.0, 2.1), 170.0F));
+        BoneTrack.Pose mid = solver.solve(0.2, authored, id -> movingTarget.get());
+        assertTrue(mid.position().distanceTo(realStart) > 0.5 && mid.position().distanceTo(movingTarget.get().position()) > 0.5,
+                "Mid-approach pose should interpolate smoothly");
+
+        BoneTrack.Pose atEnd = solver.solve(0.4, authored, id -> movingTarget.get());
+        assertNear(4.3, atEnd.position().x, 1e-3, "HYBRID_APPROACH must hit moving target X");
+        assertNear(2.1, atEnd.position().z, 1e-3, "HYBRID_APPROACH must hit moving target Z");
+        assertNear(170.0, atEnd.rotation().y, 1e-2, "HYBRID_APPROACH must align target yaw");
+
+        // After window ends, offset must remain carried over (no snap back!).
+        BoneTrack.Pose after = solver.solve(0.7, authored, id -> movingTarget.get());
+        assertNear(4.3, after.position().x, 1e-3, "Post-window pose must preserve warped X");
+        assertNear(2.1, after.position().z, 1e-3, "Post-window pose must preserve warped Z");
+
+        // 2. Arc-length weighted SKEW_ADDITIVE produces ZERO foot-sliding during static pause beat [0.0..0.2].
+        MotionWarp.Window skew = MotionWarp.Window.skew("lunge", 0.0, 0.5, "t", MotionWarp.AxisMask.XYZ, false);
+        java.util.function.DoubleFunction<BoneTrack.Pose> pauseThenStep = t -> {
+            double z = t <= 0.2 ? 0.0 : ((t - 0.2) / 0.3) * 2.0;
+            return new BoneTrack.Pose(new Vec3(0.0, 0.0, z), Vec3.ZERO, BoneTrack.UNIT_SCALE);
+        };
+        var skewSolver = new MotionWarpSolver(List.of(skew), BoneTrack.IDENTITY, pauseThenStep);
+        MotionWarp.Target dest = MotionWarp.Target.at(new Vec3(1.5, 0.0, 3.0));
+        BoneTrack.Pose duringPause = skewSolver.solve(0.15, pauseThenStep, id -> dest);
+        assertNear(0.0, duringPause.position().x, 1e-4, "Arc-length skew must NOT slide laterally during static pause");
+        BoneTrack.Pose endSkew = skewSolver.solve(0.5, pauseThenStep, id -> dest);
+        assertNear(1.5, endSkew.position().x, 1e-3, "Skew must arrive at target X by window end");
+        assertNear(3.0, endSkew.position().z, 1e-3, "Skew must arrive at target Z by window end");
+        pass("MotionWarping");
+    }
+
+    private static void testInverseKinematicsAndUniversalGrabTriad() {
+        // 1. IkMath round-trip verification for key limb directions.
+        List<Vec3> dirs = List.of(
+                new Vec3(0, -1, 0),
+                new Vec3(0, 0, 1),
+                new Vec3(0, 1, 0),
+                new Vec3(0.7071, 0, 0.7071).normalize(),
+                new Vec3(-0.6, -0.5, 0.62).normalize(),
+                new Vec3(0.3, 0.6, 0.74).normalize()
+        );
+        for (Vec3 d : dirs) {
+            Vec3 euler = IkMath.limbDirectionToEulerDeg(d, null);
+            Vec3 roundTrip = IkMath.eulerDegToLimbDirectionYUp(euler);
+            assertNear(1.0, d.dot(roundTrip), 1e-3, "IkMath direction round-trip failed for " + d + " -> " + roundTrip);
+        }
+
+        // 2. TwoBoneIkSolver exact reach + soft-IK clamp + pole direction.
+        Vec3 root = new Vec3(0, 1.4, 0);
+        Vec3 reachable = new Vec3(0, 1.4, 0.55);
+        Vec3 poleDown = new Vec3(0, -1, 0);
+        var tb = TwoBoneIkSolver.solve(root, 0.375, 0.375, reachable, poleDown, 0.92, 0.998, 0.0, 155.0);
+        assertNear(0.0, tb.endPos().distanceTo(reachable), 1e-4, "Two-bone IK must hit reachable target");
+        assertTrue(tb.midPos().y < root.y, "Elbow must bend toward downward pole hint");
+        assertTrue(tb.elbowBendRad() > 0.3, "Mid-range reach must produce elbow flexion");
+
+        // Over-extended target must be soft-clamped smoothly without exceeding limb length.
+        Vec3 farTarget = new Vec3(0, 1.4, 5.0);
+        var tbFar = TwoBoneIkSolver.solve(root, 0.375, 0.375, farTarget, poleDown, 0.92, 0.998, 0.0, 155.0);
+        assertTrue(tbFar.effectiveDistance() <= 0.75 * 0.998 + 1e-5, "Soft-IK must clamp reach below max limb length");
+        assertTrue(tbFar.fullyExtended(), "Far target must flag fullyExtended");
+
+        // 3. FABRIK 4-joint chain convergence.
+        var joints = List.of(new Vec3(0, 0, 0), new Vec3(0, 0, 0.5), new Vec3(0, 0, 1.0), new Vec3(0, 0, 1.5));
+        Vec3 fTarget = new Vec3(0.6, 0.5, 0.9);
+        var fab = FabrikSolver.solve(joints, fTarget, new Vec3(0, 1, 0), 12, 0.95, 0.998);
+        assertTrue(fab.residualError() < 1e-2, "FABRIK should converge closely, err=" + fab.residualError());
+
+        // 4. End-to-End Universal Grab Triad: SAME grab constraints adapt to Baby Zombie vs Iron Golem!
+        var aimSpec = IkConstraint.Spec.aim("look", List.of("torso", "head"), List.of(0.35, 0.65),
+                "victim_head", ScalarCurve.ONE, 75.0, 60.0);
+        var armSpec = IkConstraint.Spec.twoBone("right_hand", List.of("right_arm"),
+                "victim_right_grip", new Vec3(-0.3, -0.8, -0.5), ScalarCurve.ONE);
+        var standSpec = TargetAnchor.Spec.standInFront("victim_stand", "victim", 0.12, true);
+        var headSpec = TargetAnchor.Spec.semantic("victim_head", "victim", TargetAnchor.SemanticPoint.EYE);
+        var gripSpec = TargetAnchor.Spec.semantic("victim_right_grip", "victim", TargetAnchor.SemanticPoint.RIGHT_SHOULDER);
+
+        Vec3 victimPos = new Vec3(0.0, 64.0, 0.0);
+        var babyMetrics = new TargetAnchor.TargetMetrics(0.30, 0.98, 0.88, 0.54, 0.04);
+        var golemMetrics = new TargetAnchor.TargetMetrics(1.40, 2.70, 2.40, 1.50, 0.16);
+
+        // Evaluate attacker pose after Motion Warping lands at each target's dynamic stand anchor:
+        var standBaby = SemanticAnchorResolver.resolveGeometric(victimPos, 0.0F, babyMetrics, null, standSpec, 0.6);
+        var standGolem = SemanticAnchorResolver.resolveGeometric(victimPos, 0.0F, golemMetrics, null, standSpec, 0.6);
+
+        var attackerAtBaby = new BoneTrack.Pose(standBaby.position(), new Vec3(0, standBaby.yaw(), 0), BoneTrack.UNIT_SCALE);
+        var attackerAtGolem = new BoneTrack.Pose(standGolem.position(), new Vec3(0, standGolem.yaw(), 0), BoneTrack.UNIT_SCALE);
+
+        Map<String, SolvedBoneOverride> ikBaby = ClientIkEvaluator.evaluate(null, attackerAtBaby,
+                List.of(aimSpec, armSpec),
+                id -> id.equals("victim_head")
+                        ? SemanticAnchorResolver.resolveGeometric(victimPos, 0.0F, babyMetrics, null, headSpec, 0.6)
+                        : SemanticAnchorResolver.resolveGeometric(victimPos, 0.0F, babyMetrics, null, gripSpec, 0.6),
+                0.5, true);
+        Map<String, SolvedBoneOverride> ikGolem = ClientIkEvaluator.evaluate(null, attackerAtGolem,
+                List.of(aimSpec, armSpec),
+                id -> id.equals("victim_head")
+                        ? SemanticAnchorResolver.resolveGeometric(victimPos, 0.0F, golemMetrics, null, headSpec, 0.6)
+                        : SemanticAnchorResolver.resolveGeometric(victimPos, 0.0F, golemMetrics, null, gripSpec, 0.6),
+                0.5, true);
+
+        // Positive pitch looks DOWN at baby zombie; negative pitch looks UP at iron golem!
+        assertTrue(ikBaby.get("head").rotationDeg().x > 5.0, "Attacker must look DOWN at baby zombie");
+        assertTrue(ikGolem.get("head").rotationDeg().x < -5.0, "Attacker must look UP at iron golem");
+        assertTrue(ikBaby.get("torso").rotationDeg().x > 2.0 && ikGolem.get("torso").rotationDeg().x < -2.0,
+                "Torso aim weight must lean down for baby zombie and back/up for iron golem");
+        // Arm must pitch lower for baby zombie and much higher for iron golem!
+        assertTrue(ikBaby.get("right_arm").rotationDeg().x > ikGolem.get("right_arm").rotationDeg().x,
+                "Arm elevation must adapt automatically between baby zombie and iron golem");
+        assertTrue(ikBaby.get("right_arm").hasBend() && ikGolem.get("right_arm").hasBend(),
+                "PAL/bendy virtual two-bone IK must emit elbow bend angles");
+
+        // Pure vanilla fallback (hasBend=false) still produces valid non-NaN rotation + bounded shift.
+        var vanillaSol = VirtualBendLimbSolver.solve(new Vec3(-0.3125, 1.375, 0), new Vec3(-0.25, 1.2, 0.8),
+                new Vec3(0, -1, 0), 1.0, false, 0.92, 0.998, 0.0, 155.0);
+        assertTrue(vanillaSol.vanillaShoulderShiftPx().length() <= 2.1, "Vanilla shoulder shift must stay bounded");
+        pass("InverseKinematicsAndUniversalGrabTriad");
+    }
+
+    private static void testSceneExceptionRecovery() {
+        assertTrue(SceneRecoveryGuard.classifyFlags(false, false, false, false, false, true, 0, 4.0) == SceneRecovery.Reason.DEATH, "DEATH");
+        assertTrue(SceneRecoveryGuard.classifyFlags(true, false, false, true, false, true, 0, 4.0) == SceneRecovery.Reason.DIMENSION_CHANGE, "DIM");
+        assertTrue(SceneRecoveryGuard.classifyFlags(true, false, false, false, true, true, 0, 4.0) == SceneRecovery.Reason.DISCONNECT, "DISCONNECT");
+        assertTrue(SceneRecoveryGuard.classifyFlags(true, true, true, false, false, true, 0, 4.0) == SceneRecovery.Reason.CHUNK_UNLOAD, "CHUNK_UNLOAD");
+        assertTrue(SceneRecoveryGuard.classifyFlags(true, false, false, false, false, false, 0, 4.0) == SceneRecovery.Reason.CHUNK_UNLOAD, "CHUNK_NOT_LOADED");
+        assertTrue(SceneRecoveryGuard.classifyFlags(true, false, false, false, false, true, 12.5, 4.0) == SceneRecovery.Reason.TELEPORT, "TELEPORT");
+        assertTrue(SceneRecoveryGuard.classifyFlags(true, false, false, false, false, true, 1.2, 4.0) == null, "Normal movement must not trigger teleport");
+
+        SceneRecovery.Policy policy = SceneRecovery.Policy.DEFAULT
+                .withOptionalRole("bystander")
+                .onReason(SceneRecovery.Reason.TELEPORT, SceneRecovery.Action.CANCEL_SCENE);
+        assertTrue(policy.actionFor(SceneRecovery.Reason.DEATH, "bystander") == SceneRecovery.Action.DETACH_ROLE, "Optional role detaches");
+        assertTrue(policy.actionFor(SceneRecovery.Reason.DEATH, "attacker") == SceneRecovery.Action.CANCEL_SCENE, "Critical role cancels");
+
+        // SafePositionResolver tests.
+        Vec3 stuck = new Vec3(0, 64, 0);
+        Vec3 safeFallback = new Vec3(5, 64, 5);
+        Vec3 resolved = SafePositionResolver.chooseBestCandidate(stuck, safeFallback, p -> p.y >= 64.5);
+        assertNear(64.5, resolved.y, 1e-6, "Should nudge up to nearest collision-free spot");
+        Vec3 resolvedFallback = SafePositionResolver.chooseBestCandidate(stuck, safeFallback, p -> p.distanceTo(safeFallback) < 0.1);
+        assertNear(5.0, resolvedFallback.x, 1e-6, "Should fall back to lastSafePos when local neighborhood is blocked");
+        pass("SceneExceptionRecovery");
+    }
+
+    private static void testNetworkLatencyCompensationAndPacketV2() {
+        var tracker = new NetworkLatencyTracker();
+        UUID pid = UUID.randomUUID();
+        short est1 = tracker.update(pid, 160);
+        assertTrue(est1 == 80, "Initial one-way estimate should be RTT/2 = 80ms, got " + est1);
+        short clamped = tracker.update(UUID.randomUUID(), 2000);
+        assertTrue(clamped == 250, "Extreme RTT must clamp to 250ms max one-way lead");
+
+        var comp = new ClientTimelineCompensator(2.0, 1.0, 0.15);
+        boolean snap0 = comp.onAuthoritativeFrame(0.50, false, (short) 80, 1.0F);
+        assertTrue(!snap0, "First frame must initialize without snap");
+        assertNear(0.58, comp.renderedSeconds(), 1e-6, "Rendered clock should lead server by 80ms one-way latency");
+
+        // Simulate 2 dropped server packets (2 client ticks): clock must keep advancing smoothly!
+        comp.advanceTick(0.05);
+        comp.advanceTick(0.05);
+        assertTrue(comp.renderedSeconds() > 0.65, "Clock must advance smoothly across brief packet jitter");
+
+        // Large lag spike (> 250ms) must trigger hard snap so PoseErrorSmoother can absorb it.
+        boolean snapped = comp.onAuthoritativeFrame(1.40, false, (short) 80, 1.0F);
+        assertTrue(snapped, "Large drift > 250ms must trigger snap");
+        assertNear(1.48, comp.renderedSeconds(), 1e-6, "Snapped clock must align to new target");
+
+        // Stale timeout watchdog test.
+        for (int i = 0; i < 40; i++) comp.advanceTick(0.05);
+        assertTrue(comp.isStale(40), "Client watchdog must flag stale remote scene after 40 silent ticks");
+
+        // PoseHistoryBuffer out-of-order rejection + interpolation + bounded extrapolation.
+        var history = new PoseHistoryBuffer();
+        assertTrue(history.offer(1, 0.0, false, List.of(new BoneTrack.Pose(new Vec3(0, 0, 0), Vec3.ZERO, BoneTrack.UNIT_SCALE)), 0L), "seq 1");
+        assertTrue(history.offer(2, 0.1, false, List.of(new BoneTrack.Pose(new Vec3(0, 0, 1), Vec3.ZERO, BoneTrack.UNIT_SCALE)), 0L), "seq 2");
+        assertTrue(!history.offer(1, 0.0, false, List.of(BoneTrack.IDENTITY), 0L), "Out-of-order seq 1 must be rejected");
+        assertNear(0.5, history.sampleRole(0, 0.05, 0.15).position().z, 1e-6, "Midpoint interpolation");
+        double extrapZ = history.sampleRole(0, 0.15, 0.15).position().z;
+        assertTrue(extrapZ > 1.0 && extrapZ < 1.5, "Bounded damped extrapolation should advance smoothly without overshoot: " + extrapZ);
+
+        // PoseErrorSmoother exponential decay.
+        var smoother = new PoseErrorSmoother(0.08);
+        smoother.recordDiscontinuity(0,
+                new BoneTrack.Pose(new Vec3(1, 0, 0), Vec3.ZERO, BoneTrack.UNIT_SCALE),
+                new BoneTrack.Pose(new Vec3(0, 0, 0), Vec3.ZERO, BoneTrack.UNIT_SCALE));
+        double beforeDecay = smoother.apply(0, BoneTrack.IDENTITY).position().x;
+        smoother.decay(0.08);
+        double afterDecay = smoother.apply(0, BoneTrack.IDENTITY).position().x;
+        assertNear(1.0, beforeDecay, 1e-6, "Initial residual");
+        assertTrue(afterDecay > 0.3 && afterDecay < 0.45, "Residual should decay exponentially: " + afterDecay);
+
+        // ScenePacket v2 binary wire round-trip (START, BRANCH, STOP).
+        UUID sid = UUID.randomUUID();
+        var start = new ScenePacket.Start(new SceneId("m:a.json", "anim.a"), 42, true,
+                PlaybackOptions.CameraMode.AUTO, true, true, false,
+                List.of(new ScenePacket.Role(7, null, null, true, Map.of("torso", "body"))),
+                SceneBlend.Config.of(0.15, 0.2), 1.0, 45);
+        var frame = new ScenePacket.Frame(0.35, false,
+                List.of(new BoneTrack.Pose(new Vec3(1, 2, 3), new Vec3(4, 5, 6), BoneTrack.UNIT_SCALE)),
+                12, 999L, (short) 65, 1.0F, 0L);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        new ScenePacket(sid, start, frame).write(buf);
+        ScenePacket decodedStart = ScenePacket.read(buf);
+        assertTrue(decodedStart.session().equals(sid) && decodedStart.start().clientStaleTimeoutTicks() == 45, "START packet round-trip");
+        assertTrue(decodedStart.frame().oneWayLatencyMs() == 65 && decodedStart.frame().sequence() == 12, "FRAME latency & seq round-trip");
+
+        var branchBuf = new FriendlyByteBuf(Unpooled.buffer());
+        var branch = new ScenePacket.Branch(new SceneId("m:a.json", "anim.b"), 0.25, SceneBlend.Curve.CUBIC_IN_OUT,
+                false, List.of(new ScenePacket.Role(7, null, null, true, Map.of())), SceneBlend.Config.NONE);
+        ScenePacket.branch(sid, branch, frame).write(branchBuf);
+        ScenePacket decodedBranch = ScenePacket.read(branchBuf);
+        assertTrue(decodedBranch.branch() != null && decodedBranch.branch().scene().animation().equals("anim.b"), "BRANCH packet round-trip");
+
+        var stopBuf = new FriendlyByteBuf(Unpooled.buffer());
+        ScenePacket.stop(sid, new ScenePacket.Stop(true, 0.2, SceneBlend.Curve.EASE_OUT_QUAD)).write(stopBuf);
+        ScenePacket decodedStop = ScenePacket.read(stopBuf);
+        assertTrue(decodedStop.frame() == null && decodedStop.stop().allowBlendOut() && Math.abs(decodedStop.stop().blendOutSeconds() - 0.2) < 1e-6, "STOP blend-out round-trip");
+
+        // Wrong protocol version must reject cleanly.
+        var badVer = new FriendlyByteBuf(Unpooled.buffer());
+        badVer.writeByte(99);
+        assertThrows(() -> ScenePacket.read(badVer), "Mismatched protocol version must fail cleanly");
+        pass("NetworkLatencyCompensationAndPacketV2");
+    }
+
+    private static void testSceneBranchingAndBlending() {
+        var r1 = new SceneBranch.Rule("low", SceneBranch.Trigger.WINDOW, "", 0.2, 0.8, "cond_a", "anim.low", 0.1, 1, true, true);
+        var r2 = new SceneBranch.Rule("high", SceneBranch.Trigger.WINDOW, "", 0.2, 0.8, "cond_b", "other:file.json#anim.high", 0.25, 10, true, true);
+        var sorted = List.of(r2, r1);
+        var ctx = new SceneBranch.Context(null, new SceneId("base:s.json", "anim.base"), 0.5, null);
+
+        var match = BranchEvaluator.selectWindowBranch(sorted, 0.5, ctx, Map.of("cond_a", c -> true, "cond_b", c -> true));
+        assertTrue(match != null && match.id().equals("high"), "Higher priority matching branch must win");
+        SceneId resolvedCrossFile = match.resolveTarget(ctx.currentScene());
+        assertTrue(resolvedCrossFile.file().equals("other:file.json") && resolvedCrossFile.animation().equals("anim.high"), "Cross-file branch SceneId resolution");
+
+        var noMatchOutsideWindow = BranchEvaluator.selectWindowBranch(sorted, 0.95, ctx, Map.of("cond_a", c -> true, "cond_b", c -> true));
+        assertTrue(noMatchOutsideWindow == null, "Branch outside window must not trigger");
+
+        // BlendEvaluator tests: blend-in, tail-fade, post-release, crossfade, and shortest-arc wrap.
+        var cfg = SceneBlend.Config.of(0.2, 0.2, SceneBlend.Curve.LINEAR, SceneBlend.OutMode.TAIL_FADE);
+        var wIn = BlendEvaluator.evaluate(cfg, 0.1, 1.0, false, 0, 0, null, null, 0, 0, null);
+        assertNear(0.5, wIn.bones(), 1e-4, "Linear blend-in midpoint");
+        var wTail = BlendEvaluator.evaluate(cfg, 0.9, 1.0, false, 0, 0, null, null, 0, 0, null);
+        assertNear(0.5, wTail.bones(), 1e-4, "Linear tail-fade midpoint");
+        var wPost = BlendEvaluator.evaluate(cfg, 1.0, 1.0, true, 0.1, 0.2, SceneBlend.Curve.LINEAR, null, 0, 0, null);
+        assertNear(0.5, wPost.bones(), 1e-4, "Post-release blend-out midpoint");
+        var wCross = BlendEvaluator.evaluate(SceneBlend.Config.NONE, 0.1, 1.0, false, 0, 0, null,
+                PoseSnapshot.EMPTY, 0.1, 0.2, SceneBlend.Curve.LINEAR);
+        assertTrue(wCross.isCrossfading() && Math.abs(wCross.crossfadeProgress() - 0.5F) < 1e-4F, "Branch crossfade midpoint");
+
+        // Shortest-arc angle wrap (350 deg -> 10 deg must interpolate through 0 deg, not 180 deg!).
+        double midDeg = BlendEvaluator.lerpAngleDeg(350.0, 10.0, 0.5);
+        assertNear(0.0, MotionWarpSolver.wrapDegrees(midDeg), 1e-4, "Shortest-arc degree interpolation across 360/0 seam");
+        pass("SceneBranchingAndBlending");
+    }
+
+    private static void pass(String name) {
+        passed++;
+        System.out.println("PASS " + name);
+    }
+
+    private static void assertTrue(boolean condition, String message) {
+        if (!condition) throw new AssertionError("Assertion failed: " + message);
+    }
+
+    private static void assertNear(double expected, double actual, double tol, String message) {
+        if (Math.abs(expected - actual) > tol || !Double.isFinite(actual)) {
+            throw new AssertionError(message + " expected=" + expected + " actual=" + actual + " tol=" + tol);
+        }
+    }
+
+    private static void assertThrows(Runnable action, String message) {
+        try {
+            action.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError("Expected IllegalArgumentException: " + message);
+    }
+}

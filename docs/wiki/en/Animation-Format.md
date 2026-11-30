@@ -164,3 +164,15 @@ Standard Bedrock / GeckoLib `sound_effects` and `particle_effects` keyframes are
 ```
 
 By default, registered sound events and simple particle types play automatically at the owner's position for participant tracks and non-native primary tracks (`nativePlayback = false`), while native controllers (such as GeckoLib via `GeckoSubjects`) keep owning primary sound/particle keyframes to avoid duplicate firing. When Kltyton Bedrock Runtime (`kltyton_bedrock_runtime`, Lite or full) is installed alongside AnimCue, default particle keyframes also automatically dispatch KBR `particle_definitions/*.json` billboard and 3D model particles with `pre_effect_script` / `script` MoLang initialization expressions.
+
+---
+
+## Adaptive Extensions (Optional & Backward-Compatible)
+
+Alongside `participants` and `camera`, scenes may optionally declare:
+
+- **`anchors`**: Named dynamic target anchors resolving live client bone world transforms (Tier 1) with deterministic body-proportion / AABB fallback (Tier 2) on both server and client. Supports `role`, `bone`, `offset` (model pixels), `semantic` / `fallback` (`feet`, `waist`, `chest`, `front_chest`, `back`, `neck`, `head`, `eye`, `left_shoulder`, `right_shoulder`, `left_hand`, `right_hand`, `weapon_grip`, `weapon_tip`, `mount_seat`), `clearance`, `margin`, and `ground_snap`.
+- **`motion_warping`** (per participant): Time-windowed root-motion warping (`hybrid_approach`, `skew_additive`, `scale_root_motion`) with axis mask (`xyz`, `xz`, `y`), arc-length weighting (no foot sliding during static beats), `warp_yaw`, `max_distance`, and `collision` (`ignore`, `slide`, `abort_blocked`).
+- **`ik`** (per participant): Post-animation inverse kinematics (`two_bone`, `aim`, `fabrik`) driven by scalar weight curves and dynamic anchors. Single-bone humanoid limbs automatically upgrade to virtual two-bone bend IK when PAL / PlayerAnimator + bendy-lib is installed, and gracefully fall back to aim + bounded shoulder reach on pure vanilla models.
+- **`branches`**: Runtime conditional branching (`trigger`: `marker`, `window`, `end`) with priority ordering, seamless control-lease continuity, and crossfade (`blend_seconds`).
+- **`blend`**: Smooth `in` and `out` transitions (`linear`, `smoothstep`, `cubic_in_out`, `ease_out_quad`) supporting `tail_fade` and non-blocking `post_release` blend-out.

@@ -12,16 +12,30 @@ public final class SceneCamera {
 
     public static Vec3 apply(ClientScene.CameraPose camera, Entity player, Quaternionf rotation,
                              Vector3f forwards, Vector3f up, Vector3f left, Vec3 position) {
+        float w = Math.max(0.0F, Math.min(1.0F, camera.blendWeight()));
+        if (w <= 1e-4F) return position;
+
         var angles = camera.pose().rotation();
-        Quaternionf orientation = new Quaternionf().rotationZYX(radians(angles.z), radians(angles.y - camera.baseYaw()), radians(angles.x));
-        if (camera.mode() == PlaybackOptions.CameraMode.LOCKED) rotation.set(orientation);
-        else rotation.premul(orientation);
+        Quaternionf orientation = new Quaternionf().rotationZYX(
+                radians(angles.z), radians(angles.y - camera.baseYaw()), radians(angles.x));
+        Quaternionf targetRot = camera.mode() == PlaybackOptions.CameraMode.LOCKED
+                ? new Quaternionf(orientation)
+                : new Quaternionf(orientation).mul(rotation);
+        if (w >= 0.9999F) {
+            rotation.set(targetRot);
+        } else {
+            rotation.slerp(targetRot, w);
+        }
         rotation.transform(0, 0, 1, forwards);
         rotation.transform(0, 1, 0, up);
         rotation.transform(1, 0, 0, left);
-        if (camera.authored()) return camera.pose().position();
-        if (!camera.physical()) return position.add(camera.pose().position().subtract(player.position()));
-        return position;
+
+        Vec3 targetPos;
+        if (camera.authored()) targetPos = camera.pose().position();
+        else if (!camera.physical()) targetPos = position.add(camera.pose().position().subtract(player.position()));
+        else targetPos = position;
+
+        return w >= 0.9999F ? targetPos : position.lerp(targetPos, w);
     }
 
     private static float radians(double degrees) {

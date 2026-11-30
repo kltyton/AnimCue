@@ -12,4 +12,24 @@ public interface SceneHandle {
     void cancel();
     void useWorldCoordinates(String role);
     void follow(String role, Entity carrier);
+
+    default SceneId sceneId() {
+        return null;
+    }
+
+    default void setWarpTarget(String anchorId, MotionWarp.Target target) {
+        throw new UnsupportedOperationException("Motion warp targets are not supported by this scene handle");
+    }
+
+    default void setAnchorProvider(String anchorId, TargetAnchor.Provider provider) {
+        throw new UnsupportedOperationException("Dynamic anchor providers are not supported by this scene handle");
+    }
+
+    default void branchTo(SceneId target, SceneBranch.Transition transition) {
+        throw new UnsupportedOperationException("Runtime scene branching is not supported by this scene handle");
+    }
+
+    default void detachRole(String role) {
+        throw new UnsupportedOperationException("Detaching individual roles is not supported by this scene handle");
+    }
 }

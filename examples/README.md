@@ -12,6 +12,7 @@ This directory contains **standalone developer reference projects** (Blockbench 
 | --- | --- | --- |
 | [`duel_clash/`](duel_clash/) | Guardian dummy vs. player victim combat interaction | `interactive_animation:root` multi-turn flip (`360°`), `catmullrom` & `linear` bone curves, `bend` channel, authored `camera`, `timeline` markers, primary + participant `sound_effects` and `particle_effects` |
 | [`door_interaction/`](door_interaction/) | Hinged door opening with a player actor stepping through | Static/block primary `door_leaf` swing, `actor` approach + walk cycle, `timeline` markers, `sound_effects` (`effect` + `locator`), shorthand `particle_effects` |
+| [`universal-grab/`](universal-grab/) | Size-adaptive universal grab interaction with escape branch | `blend` (`POST_RELEASE`), dynamic `anchors` (live bone + semantic fallback), `motion_warping` (`HYBRID_APPROACH`), `ik` (`VIRTUAL_BEND_TWO_BONE` + `AIM`), conditional `branches` |
 
 ## How to Use in Your Own Mod
 

@@ -13,12 +13,28 @@ final class PalBoneTransforms {
         bone.bend = 0;
     }
 
+    static Vec3 getPosition(PlayerAnimBone bone) {
+        return new Vec3(bone.position.x, bone.position.y, bone.position.z);
+    }
+
+    static Vec3 getRotationRad(PlayerAnimBone bone) {
+        return new Vec3(bone.rotation.x, bone.rotation.y, bone.rotation.z);
+    }
+
+    static Vec3 getScale(PlayerAnimBone bone) {
+        return new Vec3(bone.scale.x, bone.scale.y, bone.scale.z);
+    }
+
     static void position(PlayerAnimBone bone, Vec3 value) {
         bone.position.set((float) value.x, (float) value.y, (float) value.z);
     }
 
     static void rotation(PlayerAnimBone bone, Vec3 value) {
         bone.rotation.set(radians(value.x), radians(value.y), radians(value.z));
+    }
+
+    static void rotationRad(PlayerAnimBone bone, Vec3 radians) {
+        bone.rotation.set((float) radians.x, (float) radians.y, (float) radians.z);
     }
 
     static void scale(PlayerAnimBone bone, Vec3 value) {

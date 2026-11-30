@@ -145,6 +145,23 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 - `void cancel()` — 立即终止场景并释放全部控制权租约。
 - `void useWorldCoordinates(String role)` — 将指定参与者从主锚点局部坐标切换为世界坐标（适合在 `timeline` 标记中触发投掷/脱手）。
 - `void follow(String role, Entity carrier)` — 切换指定参与者跟随特定载体实体。
+- `SceneId sceneId()` — 获取当前正在播放的场景 ID（分支切换后会实时更新）。
+- `void setWarpTarget(String anchorId, MotionWarp.Target target)` — 运行时动态更新 Motion Warping 目标位姿。
+- `void setAnchorProvider(String anchorId, TargetAnchor.Provider provider)` — 运行时动态注入自定义目标锚点解析器。
+- `void branchTo(SceneId target, SceneBranch.Transition transition)` — 在保持当前会话 UUID 与控制权租约的前提下无缝分支切换并跨淡过渡到目标场景。
+- `void detachRole(String role)` — 将指定非关键参与者单独脱手并释放其控制权，其余参与者继续演出。
+
+### 高级播放选项（`PlaybackOptions` 链式配置）
+
+| 配置方法 | 说明 |
+| --- | --- |
+| `recovery(SceneRecovery.Policy[, Consumer<SceneRecovery.Event>])` | 配置死亡、掉线、区块卸载、外部传送、跨维度与客户端超时看门狗恢复策略（含安全非窒息位置回退、可选角色脱手与事件回调）。 |
+| `blend(SceneBlend.Config)` | 配置或覆盖 JSON 的入场混合、片尾淡出或非阻塞后置淡出（`POST_RELEASE`）时长与缓动曲线。 |
+| `anchor(String id, TargetAnchor.Provider)` / `warpTarget(String id, MotionWarp.Target)` | 为 Motion Warping 与 IK 绑定动态目标锚点或坐标。 |
+| `warp(String role, MotionWarp.Window)` | 以代码方式为指定角色追加 Motion Warping 窗口。 |
+| `ik(String role, IkConstraint.Spec)` | 以代码方式为指定角色追加 Two-Bone / Aim / FABRIK 逆向运动学约束。 |
+| `branchCondition(String key, Predicate<SceneBranch.Context>)` / `onBranch(...)` / `branchSubject(...)` | 注册声明式分支条件、分支回调与主控制器联动切换器。 |
+| `latencyCompensation(double scale)` | 调整多人联机网络延迟补偿比例（默认 `1.0`，允许 `[0.0, 1.5]`）。 |
 
 ---
 

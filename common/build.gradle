@@ -84,8 +84,22 @@ def compileSbmStubs = tasks.register('compileSbmStubs', JavaCompile) {
     options.encoding = 'UTF-8'
     options.release = rootProject.property('java_version') as int
 }
+tasks.named('test', Test) {
+    failOnNoDiscoveredTests = false
+}
+def runSelfTest = tasks.register('runAnimCueSelfTest', JavaExec) {
+    group = 'verification'
+    dependsOn tasks.named('compileTestJava')
+    mainClass = 'com.kltyton.interactiveanimation.AnimCueEngineSelfTest'
+    javaLauncher.set(javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(rootProject.property('java_version') as int))
+    })
+}
 rootProject.afterEvaluate {
     def sdk = rootProject.configurations.compileClasspath.copyRecursive { dependency ->
+        !(dependency instanceof ProjectDependency && dependency.path == commonPath)
+    }
+    def runtimeSdk = rootProject.configurations.runtimeClasspath.copyRecursive { dependency ->
         !(dependency instanceof ProjectDependency && dependency.path == commonPath)
     }
     compileSbmStubs.configure {
@@ -94,6 +108,9 @@ rootProject.afterEvaluate {
     def sbmStubFiles = files(sbmStubDest) { builtBy compileSbmStubs }
     commonSourceSets.main.compileClasspath += sdk + sbmStubFiles
     commonSourceSets.test.compileClasspath += sdk + sbmStubFiles
+    runSelfTest.configure {
+        classpath = commonSourceSets.main.output + commonSourceSets.test.output + commonSourceSets.test.compileClasspath + runtimeSdk
+    }
 }
 ext.templeResourceDirectories = resourceDirectories
 ext.templeSourceDirectories = javaDirectories + [constants]

@@ -16,6 +16,11 @@ public final class SceneEffectDispatcher {
     private int soundIndex;
     private int particleIndex;
 
+    public void reset() {
+        soundIndex = 0;
+        particleIndex = 0;
+    }
+
     public void dispatch(Level level, SceneHandle handle, SceneDefinition definition, PlaybackOptions options,
                          boolean nativePlayback, double seconds, Supplier<Vec3> primaryPos, Entity primaryEntity,
                          Function<String, Vec3> rolePos, Function<String, Entity> roleEntity,

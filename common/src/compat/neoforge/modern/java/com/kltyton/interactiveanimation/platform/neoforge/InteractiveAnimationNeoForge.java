@@ -4,17 +4,18 @@ import com.kltyton.interactiveanimation.scene.network.MinecraftScenePayload;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
 import com.kltyton.interactiveanimation.scene.playback.ServerScenes;
-import net.minecraft.network.ConnectionProtocol;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 @Mod("interactive_animation")
 public final class InteractiveAnimationNeoForge {
@@ -33,6 +34,18 @@ public final class InteractiveAnimationNeoForge {
         events.addListener(this::packets);
         NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post event) -> ServerScenes.tick(event.getServer()));
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> ServerScenes.shutdown(event.getServer()));
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent event) -> {
+            if (event.getEntity() instanceof ServerPlayer sp) ServerScenes.onPlayerDisconnect(sp);
+        });
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent event) -> {
+            if (event.getEntity() instanceof ServerPlayer sp) ServerScenes.onPlayerDimensionChange(sp);
+        });
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerRespawnEvent event) -> {
+            if (event.getEntity() instanceof ServerPlayer sp) ServerScenes.onPlayerRespawn(sp);
+        });
+        NeoForge.EVENT_BUS.addListener((ChunkEvent.Unload event) -> {
+            if (event.getLevel() instanceof ServerLevel sl) ServerScenes.onChunkUnload(sl, event.getChunk().getPos());
+        });
         if (FMLEnvironment.getDist().isClient()) InteractiveAnimationNeoClient.register(events);
     }
 

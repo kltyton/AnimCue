@@ -31,7 +31,7 @@ public final class PlayerSkinLayers {
     private static void attach(ClientActor actor, String layer, ModelPart overlay, ModelPart base, String... possibleTracks) {
         if (actor.bones().containsKey(layer)) return;
         for (String track : possibleTracks) {
-            if (!actor.bones().containsKey(track)) continue;
+            if (!actor.affectsBone(track)) continue;
             var previous = overlay.storePose();
             float sx = overlay.xScale, sy = overlay.yScale, sz = overlay.zScale;
             LegacyActorRenderer.restoreAfterDraw(() -> {

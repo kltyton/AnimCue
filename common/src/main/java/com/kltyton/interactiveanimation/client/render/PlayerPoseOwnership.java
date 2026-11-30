@@ -40,6 +40,15 @@ public final class PlayerPoseOwnership {
         return false;
     }
 
+    /** Returns true when this player avatar supports elbow/knee bend deformation (PAL / PlayerAnimator / bendy-lib). */
+    public static boolean hasBendSupport(Entity entity) {
+        if (!(entity instanceof net.minecraft.world.entity.player.Player)) return false;
+        return nativeLayer(entity)
+                || com.kltyton.interactiveanimation.platform.PlatformMods.isLoaded("bendy-lib")
+                || com.kltyton.interactiveanimation.platform.PlatformMods.isLoaded("bendylib")
+                || com.kltyton.interactiveanimation.platform.PlatformMods.isLoaded("playeranimationlibrarymorerotation");
+    }
+
     private static final class Owner extends WeakReference<Entity> {
         final int identity;
 

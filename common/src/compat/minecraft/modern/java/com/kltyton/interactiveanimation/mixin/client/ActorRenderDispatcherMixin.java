@@ -27,6 +27,8 @@ abstract class ActorRenderDispatcherMixin {
         ClientActor actor = ClientScenes.actor(entity, partialTick);
         sceneState.interactiveAnimation$actor(actor);
         sceneState.interactiveAnimation$nativeYaw(state instanceof LivingEntityRenderState living ? living.bodyRot : entity.getYRot());
+        sceneState.interactiveAnimation$entityId(entity.getId());
+        sceneState.interactiveAnimation$entityScale(com.kltyton.interactiveanimation.scene.compat.EntityMetricsCompat.entityScale(entity));
         if (actor == null) return;
         state.x = actor.pose().position().x;
         state.y = actor.pose().position().y;

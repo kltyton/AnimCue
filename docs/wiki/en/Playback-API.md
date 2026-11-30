@@ -145,6 +145,22 @@ Returned by `InteractiveScenes.play(...)` and `ClientScenes.playLocal(...)`:
 - `void cancel()` — Stops the scene immediately and releases all control leases.
 - `void useWorldCoordinates(String role)` — Detaches a participant from subject-relative coordinates into world space (useful for throws/releases triggered from a `timeline` marker).
 - `void follow(String role, Entity carrier)` — Switches a participant to follow a specific carrier entity.
+- `SceneId sceneId()` — Returns the currently active scene ID (updated seamlessly after runtime branches).
+- `void setWarpTarget(String anchorId, MotionWarp.Target target)` — Updates a Motion Warping target pose dynamically at runtime.
+- `void setAnchorProvider(String anchorId, TargetAnchor.Provider provider)` — Supplies a custom runtime anchor resolver.
+- `void branchTo(SceneId target, SceneBranch.Transition transition)` — Switches seamlessly to another scene on the same session UUID without releasing control leases, crossfading over `blendSeconds`.
+- `void detachRole(String role)` — Releases a single non-critical role while letting remaining participants continue.
+
+### Advanced `PlaybackOptions`
+
+| Builder Method | Description |
+| --- | --- |
+| `recovery(SceneRecovery.Policy[, Consumer<SceneRecovery.Event>])` | Configures recovery for death, disconnect, chunk unload, external teleport, dimension change, and client stale-session timeout (including safe non-suffocating position restore and optional role detachment). |
+| `blend(SceneBlend.Config)` | Overrides blend-in / blend-out durations, curves, and `TAIL_FADE` vs `POST_RELEASE` mode. |
+| `anchor(String id, TargetAnchor.Provider)` / `warpTarget(String id, MotionWarp.Target)` | Binds runtime target anchors for Motion Warping and IK. |
+| `warp(String role, MotionWarp.Window)` / `ik(String role, IkConstraint.Spec)` | Adds programmatic Motion Warping windows or IK constraints for a role. |
+| `branchCondition(String key, Predicate<SceneBranch.Context>)` / `onBranch(...)` / `branchSubject(...)` | Registers declarative branch predicates, branch listeners, and native primary controller switchers. |
+| `latencyCompensation(double scale)` | Tunes multiplayer RTT latency compensation scale (default `1.0`, range `[0.0, 1.5]`). |
 
 ---
 

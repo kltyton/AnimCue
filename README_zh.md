@@ -43,8 +43,9 @@
 - **对位、路径检查与控制权托管**：支持无过渡直对位、对位容差回调、路径可达性检查、世界坐标脱手（`SceneHandle#useWorldCoordinates`）、载体跟随以及引用计数式的 AI / 移动 / 攻击 / 交互控制权锁（`AnimationControls`）。
 - **独立镜头轨道与模式**：支持与 `participants` 同级的 `camera` 轨道，提供 `AUTO`、`VANILLA`、`FOLLOW`、`LOCKED` 四种镜头模式。
 - **时间轴、声音与粒子关键帧**：除主动画 `timeline` 指令事件外，还支持主体与参与者轨道上的 `sound_effects` 与 `particle_effects` 关键帧（支持自定义回调拦截与自动播放）。
+- **Motion Warping、动态目标锚点与 IK 逆向运动学**：基于实时骨骼世界变换与语义体型回退锚点、根运动动态修正（`HYBRID_APPROACH` / `SKEW_ADDITIVE` / `SCALE_ROOT_MOTION`）以及多求解器 IK（`TWO_BONE` / `VIRTUAL_BEND_TWO_BONE` / `FABRIK` / `AIM`），让同一套抓取或互动动画自动适配不同体型、身高与距离的目标。
+- **场景混合、场景分支、异常恢复与网络延迟补偿**：支持淡入、分支交叉混合、`TAIL_FADE` 与不阻塞释放的 `POST_RELEASE` 淡出；支持声明式 JSON 与 `SceneHandle#branchTo` 实时分支切换；自动处理死亡、掉线、区块卸载、跨维与外部传送后的安全状态恢复；内置多人 RTT 时间轴补偿与姿态平滑。
 - **零硬依赖多系统渲染兼容**：自动适配原版实体与皮肤外层、GeckoLib 4/5、SimpleBedrockModel（`SBM` v1 & v2 骨骼与 `2.6.0+` 客户端粒子）、Kltyton Bedrock Runtime（`KBR` 渲染器与粒子）、`PAL`（`1.21.1`–`26.2`）以及 `1.20.1` 的 `PlayerAnimator + bendy-lib + PAL More Rotation`。
-- **生态兼容**：原生适配 GeckoLib 4 与 5（`GeckoSubjects`）、PAL 与 PAL More Rotation、KBR 渲染器及原版模型渲染。
 
 ---
 
@@ -134,7 +135,7 @@ repositories {
 
 dependencies {
     // 将 <loader>-<mc> 替换为实际目标，例如 neoforge-1.21.1、fabric-1.21.1、forge-1.20.1、fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.1.3"
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.2.0"
 }
 ```
 
@@ -142,7 +143,7 @@ dependencies {
 
 ## 示例工程
 
-仓库根目录的 [`examples/`](examples/README.md) 提供了独立的美术示例工程（`.bbmodel`）与导出的 `.animation.json`（不打包进库本体的发行 `.jar`）。使用说明请参阅 [示例工程与动画参考](docs/wiki/zh/示例工程与动画参考.md)；Blockbench 场景编辑请前往独立插件仓库 **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)**。
+仓库根目录的 [`examples/`](examples/README.md) 提供了独立的美术示例工程（`.bbmodel`）与导出的 `.animation.json`（不打包进库本体的发行 `.jar`），涵盖 `duel_clash`、`door_interaction` 与 `universal-grab`。使用说明请参阅 [示例工程与动画参考](docs/wiki/zh/示例工程与动画参考.md)；Blockbench 场景编辑请前往独立插件仓库 **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)**。
 
 ---
 

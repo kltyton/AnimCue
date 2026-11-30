@@ -56,9 +56,13 @@ abstract class LegacyLivingRendererMixin {
     private void interactiveAnimation$applyBones(LivingEntity entity, float yaw, float partialTick, PoseStack poses,
                                                 MultiBufferSource buffers, int light, CallbackInfo callback) {
         var actor = LegacyActorRenderer.current();
-        if (actor == null || actor.visual() != entity) return;
+        if (actor == null || actor.visual() != entity) {
+            ModelBones.captureSubscribedBones(entity, entity.yBodyRot, this::interactiveAnimation$bone);
+            return;
+        }
         if (PlayerPoseOwnership.nativeLayer(entity)) {
             if (model instanceof PlayerModel<?> player) LegacyPlayerBends.apply(actor, player, true);
+            ModelBones.captureSubscribedBones(entity, (float) actor.pose().rotation().y, this::interactiveAnimation$bone);
             return;
         }
         LegacyActorRenderer.restoreAfterDraw(ModelBones.apply(actor, this::interactiveAnimation$bone));
@@ -66,6 +70,7 @@ abstract class LegacyLivingRendererMixin {
             PlayerSkinLayers.follow(actor, player);
             LegacyPlayerBends.apply(actor, player, false);
         }
+        ModelBones.captureSubscribedBones(entity, (float) actor.pose().rotation().y, this::interactiveAnimation$bone);
     }
 
     @Unique

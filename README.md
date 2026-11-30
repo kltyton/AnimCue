@@ -43,8 +43,9 @@ Author multi-participant scenes on a shared timeline (including root displacemen
 - **Alignment, Path Checks & Controls**: Configure snap/transition alignment tolerances, optional approach path checks, world-coordinate handoff (`SceneHandle#useWorldCoordinates`), carrier following, and reference-counted AI/movement/attack/interaction leases (`AnimationControls`).
 - **Camera Tracks & Modes**: Optional per-scene `camera` track plus `AUTO`, `VANILLA`, `FOLLOW`, and `LOCKED` camera modes.
 - **Timeline, Sound & Particle Keyframes**: Fire server/client callbacks or auto-play registered `sound_effects` and `particle_effects` keyframes on both primary and participant tracks alongside `timeline` command markers.
+- **Motion Warping, Dynamic Target Anchors & IK**: Dynamically adapt one authored scene to different target sizes, heights, bones, and distances using live bone/semantic anchors, root-motion warping (`HYBRID_APPROACH`, `SKEW_ADDITIVE`, `SCALE_ROOT_MOTION`), and multi-solver IK (`TWO_BONE`, `VIRTUAL_BEND_TWO_BONE`, `FABRIK`, `AIM`).
+- **Scene Blending, Branching, Recovery & Latency Compensation**: Smooth blend-in, branch crossfade, `TAIL_FADE`, and non-blocking `POST_RELEASE` blend-out; declarative and imperative (`SceneHandle#branchTo`) scene branching; automatic recovery on death, disconnect, chunk unload, dimension change, or external teleport; and RTT-aware multiplayer timeline compensation.
 - **Broad Zero-Hard-Dependency Render Compatibility**: Works natively with vanilla models, GeckoLib 4/5, SimpleBedrockModel (`SBM` v1 & v2 + `2.6.0+` client particles), Kltyton Bedrock Runtime (`KBR` addon entities & particles), `PAL` (`1.21.1`–`26.2`), and `PlayerAnimator + bendy-lib + PAL More Rotation` (`1.20.1`).
-- **Ecosystem Integration**: Hooks cleanly into GeckoLib 4 & 5 (`GeckoSubjects`), PAL & PAL More Rotation, KBR renderers, and vanilla Minecraft models.
 
 ---
 
@@ -134,7 +135,7 @@ repositories {
 
 dependencies {
     // Replace <loader>-<mc> with your target, e.g. neoforge-1.21.1, fabric-1.21.1, forge-1.20.1, fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.1.3"
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.2.0"
 }
 ```
 
@@ -142,7 +143,7 @@ dependencies {
 
 ## Examples
 
-Standalone Blockbench scene projects (`.bbmodel`) and exported `.animation.json` files live under [`examples/`](examples/README.md) (excluded from library JAR builds). See the [Examples Wiki](docs/wiki/en/Examples.md) for a walkthrough of `duel_clash` and `door_interaction`, and use **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** (standalone Blockbench plugin repository) to author or edit scenes.
+Standalone Blockbench scene projects (`.bbmodel`) and exported `.animation.json` files live under [`examples/`](examples/README.md) (excluded from library JAR builds). See the [Examples Wiki](docs/wiki/en/Examples.md) for walkthroughs of `duel_clash`, `door_interaction`, and `universal-grab`, and use **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** (standalone Blockbench plugin repository) to author or edit scenes.
 
 ---
 

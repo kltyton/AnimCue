@@ -3,22 +3,41 @@ package com.kltyton.interactiveanimation.client.playback;
 import com.kltyton.interactiveanimation.api.AlignmentResult;
 import com.kltyton.interactiveanimation.api.AnimationControls;
 import com.kltyton.interactiveanimation.api.Bindings;
+import com.kltyton.interactiveanimation.api.IkConstraint;
+import com.kltyton.interactiveanimation.api.MotionWarp;
 import com.kltyton.interactiveanimation.api.PlaybackOptions;
+import com.kltyton.interactiveanimation.api.SceneBlend;
+import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneHandle;
+import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.api.TargetAnchor;
+import com.kltyton.interactiveanimation.client.anchor.ClientAnchorResolver;
+import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
+import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator;
+import com.kltyton.interactiveanimation.client.network.PoseErrorSmoother;
+import com.kltyton.interactiveanimation.client.network.PoseHistoryBuffer;
+import com.kltyton.interactiveanimation.client.render.PlayerPoseOwnership;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
+import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
+import com.kltyton.interactiveanimation.scene.blend.PoseSnapshot;
+import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.playback.RoleMotion;
 import com.kltyton.interactiveanimation.scene.playback.SceneCollision;
 import com.kltyton.interactiveanimation.scene.playback.SceneEffectDispatcher;
+import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
 import com.mojang.logging.LogUtils;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
@@ -26,37 +45,61 @@ import org.slf4j.Logger;
 
 public final class ClientScene implements SceneHandle {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final int MAX_QUEUED_FRAMES = 3;
+
     private final ClientLevel level;
-    private final SceneDefinition definition;
     private final SceneSubject subject;
     private final PlaybackOptions options;
-    private final ScenePacket.Start remote;
+    private final Bindings initialBindings;
     private final Map<String, Role> roles = new LinkedHashMap<>();
     private final Map<String, AlignmentResult> alignment = new LinkedHashMap<>();
-    private final long start;
     private final Map<String, BoneTrack> primaryBones = new LinkedHashMap<>();
     private final Set<String> primaryMissing = ClientActor.diagnostics();
+    private final Map<String, TargetAnchor.Provider> dynamicAnchors = new HashMap<>();
+
+    private SceneDefinition definition;
+    private ScenePacket.Start remote;
+    private SceneBlend.Config blendConfig;
+    private long start;
+    private double startOffsetSeconds;
     private State state = State.APPROACHING;
     private ScenePacket.Frame before;
     private ScenePacket.Frame current;
-    private final ArrayDeque<ScenePacket.Frame> waitingFrames = new ArrayDeque<>();
-    private ScenePacket.Frame latestRemoteFrame;
+    private final PoseHistoryBuffer history = new PoseHistoryBuffer();
+    private final PoseErrorSmoother errorSmoother = new PoseErrorSmoother();
+    private ClientTimelineCompensator compensator;
+    private int staleTimeoutTicks;
     private int marker;
+    private int branchDepth;
     private final SceneEffectDispatcher effects = new SceneEffectDispatcher();
     private Entity controlled;
     private AnimationControls.Lease control;
     private boolean primaryStarted;
+    private Runnable activePrimaryStop;
     private boolean finalFrame;
     private Double cameraBasisYaw;
+
+    // Blending & crossfade state
+    private boolean postReleaseBlendOut;
+    private double postReleaseElapsed;
+    private double postReleaseDuration;
+    private SceneBlend.Curve postReleaseCurve = SceneBlend.Curve.SMOOTHSTEP;
+    private final Map<String, PoseSnapshot> outgoingRoleSnapshots = new HashMap<>();
+    private double crossfadeElapsed;
+    private double crossfadeDuration;
+    private SceneBlend.Curve crossfadeCurve = SceneBlend.Curve.SMOOTHSTEP;
 
     ClientScene(ClientLevel level, SceneDefinition definition, SceneSubject subject, Bindings bindings, PlaybackOptions options) {
         this.level = level;
         this.definition = definition;
         this.subject = subject;
+        this.initialBindings = bindings;
         this.options = options;
-        remote = null;
-        start = level.getGameTime();
+        this.remote = null;
+        this.start = level.getGameTime();
+        this.activePrimaryStop = subject.stop();
+        this.blendConfig = options.advanced().blendOverride() != null ? options.advanced().blendOverride() : definition.blend();
+        this.staleTimeoutTicks = options.advanced().recoveryPolicy().clientStaleTimeoutTicks();
+        this.dynamicAnchors.putAll(options.advanced().anchorProviders());
         if (!subject.nativePlayback()) readBones(definition.primaryAnimation().getAsJsonObject("bones"), Map.of(), primaryBones, "primary");
         var values = bindings.resolve(definition);
         int index = 0;
@@ -70,10 +113,16 @@ public final class ClientScene implements SceneHandle {
         this.level = level;
         this.definition = definition;
         this.remote = remote;
-        subject = null;
-        options = null;
-        start = 0;
-        if (definition.participants().size() != remote.roles().size()) throw new IllegalArgumentException("Client/server role count mismatch");
+        this.subject = null;
+        this.initialBindings = null;
+        this.options = null;
+        this.start = 0;
+        this.blendConfig = remote.blend() != null && remote.blend().active() ? remote.blend() : definition.blend();
+        this.staleTimeoutTicks = remote.clientStaleTimeoutTicks();
+        this.compensator = new ClientTimelineCompensator(definition.length(), remote.latencyCompensationScale());
+        if (definition.participants().size() != remote.roles().size()) {
+            throw new IllegalArgumentException("Client/server role count mismatch");
+        }
         var participants = definition.participants();
         for (int index = 0; index < participants.size(); index++) {
             var participant = participants.get(index);
@@ -98,16 +147,99 @@ public final class ClientScene implements SceneHandle {
     }
 
     void accept(ScenePacket.Frame frame) {
+        if (postReleaseBlendOut) return;
         if (frame.poses().size() != roles.size()) throw new IllegalArgumentException("Scene snapshot role count mismatch");
         if (remote != null) {
-            latestRemoteFrame = frame;
-            if (current != null) {
-                if (waitingFrames.size() == MAX_QUEUED_FRAMES) waitingFrames.removeFirst();
-                waitingFrames.addLast(frame);
-                return;
+            boolean accepted = history.offer(frame.sequence(), frame.seconds(), frame.approaching(),
+                    frame.poses(), frame.detachedMask());
+            if (!accepted) return; // Ignore out-of-order / duplicate packet.
+
+            double prevRendered = compensator.renderedSeconds();
+            boolean snapped = compensator.onAuthoritativeFrame(frame.seconds(), frame.approaching(),
+                    frame.oneWayLatencyMs(), frame.playbackRate());
+            if (snapped && current != null) {
+                for (Role role : roles.values()) {
+                    BoneTrack.Pose prevPose = history.sampleRole(role.index, prevRendered, compensator.maxExtrapolationSeconds());
+                    BoneTrack.Pose newPose = frame.poses().get(role.index);
+                    errorSmoother.recordDiscontinuity(role.index, prevPose, newPose);
+                }
             }
+            if (current == null) {
+                present(frame);
+            } else {
+                before = current;
+                current = frame;
+                state = frame.approaching() ? State.APPROACHING : State.PLAYING;
+            }
+            return;
         }
         present(frame);
+    }
+
+    void acceptBranch(SceneDefinition nextDef, ScenePacket.Branch branch, ScenePacket.Frame frame) {
+        if (nextDef == null || branch == null || frame == null) return;
+        double sampleTime = currentSampleSeconds(0.0F);
+        captureOutgoingSnapshots(sampleTime);
+
+        this.definition = nextDef;
+        this.blendConfig = branch.blend() != null && branch.blend().active() ? branch.blend() : nextDef.blend();
+        this.crossfadeDuration = branch.crossfadeSeconds();
+        this.crossfadeCurve = branch.curve();
+        this.crossfadeElapsed = 0.0;
+        this.postReleaseBlendOut = false;
+
+        primaryBones.clear();
+        if (!branch.nativePrimary()) {
+            readBones(nextDef.primaryAnimation().getAsJsonObject("bones"), Map.of(), primaryBones, "primary");
+        }
+        roles.clear();
+        var participants = nextDef.participants();
+        for (int index = 0; index < participants.size(); index++) {
+            var participant = participants.get(index);
+            var binding = branch.roles().get(index);
+            Object visual = binding.item() == null ? binding.block() : binding.item();
+            roles.put(participant.role(), new Role(index, participant, visual, binding.entityId(),
+                    binding.driven(), binding.bones()));
+        }
+        history.reset();
+        errorSmoother.clear();
+        if (compensator != null) {
+            compensator.resetForBranch(nextDef.length(), frame.seconds());
+        }
+        before = null;
+        current = null;
+        accept(frame);
+    }
+
+    void acceptStop(ScenePacket.Stop stop) {
+        if (closed()) return;
+        closeControls();
+        if (stop != null && stop.allowBlendOut() && stop.blendOutSeconds() > 1e-4 && current != null) {
+            beginPostReleaseBlendOut(stop.blendOutSeconds(), stop.curve());
+            return;
+        }
+        finish(State.CANCELLED);
+    }
+
+    private void beginPostReleaseBlendOut(double durationSeconds, SceneBlend.Curve curve) {
+        if (postReleaseBlendOut) return;
+        closeControls();
+        if (primaryStarted && activePrimaryStop != null) {
+            activePrimaryStop.run();
+            primaryStarted = false;
+        }
+        postReleaseBlendOut = true;
+        postReleaseElapsed = 0.0;
+        postReleaseDuration = Math.max(0.02, durationSeconds);
+        postReleaseCurve = curve == null ? SceneBlend.Curve.SMOOTHSTEP : curve;
+    }
+
+    private void captureOutgoingSnapshots(double atSeconds) {
+        outgoingRoleSnapshots.clear();
+        for (Role role : roles.values()) {
+            BoneTrack.Pose rootPose = sampleRolePose(role, 0.0F);
+            outgoingRoleSnapshots.put(role.participant.role(), PoseSnapshot.capture(rootPose, role.bones, atSeconds));
+        }
     }
 
     private void present(ScenePacket.Frame frame) {
@@ -118,31 +250,64 @@ public final class ClientScene implements SceneHandle {
 
     void tick(Entity player) {
         if (closed()) return;
+        if (postReleaseBlendOut) {
+            postReleaseElapsed += 0.05;
+            if (postReleaseElapsed >= postReleaseDuration) {
+                finish(State.FINISHED);
+            }
+            return;
+        }
+        if (crossfadeDuration > 1e-6 && crossfadeElapsed < crossfadeDuration) {
+            crossfadeElapsed += 0.05;
+        }
+
         if (remote != null) {
-            // A late snapshot holds the last pose. Partial-tick rollover cannot replay the previous step.
-            ScenePacket.Frame frame = waitingFrames.pollFirst();
-            present(frame == null ? current : frame);
+            if (compensator != null) {
+                compensator.advanceTick(0.05);
+                errorSmoother.decay(0.05);
+                if (compensator.isStale(staleTimeoutTicks)) {
+                    LOGGER.warn("Remote interactive scene {} timed out after {} ticks without frames; releasing controls",
+                            definition.id(), compensator.ticksSinceLastPacket());
+                    finish(State.CANCELLED);
+                    return;
+                }
+            }
             syncLocalPlayer(player);
             return;
         }
+
         if (finalFrame) {
+            if (tryLocalEndBranch()) return;
+            if (blendConfig.outMode() == SceneBlend.OutMode.POST_RELEASE && blendConfig.out().active()) {
+                beginPostReleaseBlendOut(blendConfig.out().seconds(), blendConfig.out().curve());
+                return;
+            }
             finish(State.FINISHED);
             return;
         }
-        if (!subject.valid().getAsBoolean() || roles.values().stream().anyMatch(role -> !role.valid())) {
+        if (!subject.valid().getAsBoolean() || roles.values().stream().anyMatch(role -> !role.detached && !role.valid())) {
             finish(State.CANCELLED);
             return;
         }
 
-        int ticks = subject.transitionTicks();
+        int ticks = branchDepth == 0 ? subject.transitionTicks() : 0;
         long elapsed = Math.max(0, level.getGameTime() - start);
         boolean approaching = elapsed < ticks;
-        double blend = approaching ? (double) elapsed / ticks : 1;
-        double time = Math.min(definition.length(), Math.max(0, elapsed - ticks) / 20.0);
+        double blend = approaching ? (double) elapsed / ticks : 1.0;
+        double time = Math.min(definition.length(), startOffsetSeconds + Math.max(0, elapsed - ticks) / 20.0);
         var poses = new ArrayList<BoneTrack.Pose>(roles.size());
         var rolePositions = new LinkedHashMap<String, Vec3>(roles.size());
+        long detachedMask = 0L;
+
         for (var role : roles.values()) {
-            var target = role.motion.sample(role.participant.root(), time);
+            if (role.detached) {
+                detachedMask |= (1L << role.index);
+                BoneTrack.Pose fallback = role.bound != null ? role.actual(role.bound) : role.initial;
+                poses.add(fallback);
+                rolePositions.put(role.participant.role(), fallback.position());
+                continue;
+            }
+            var target = role.sampleLocal(time);
             if (role.bound == null || role.participant.root() == null) {
                 if (role.bound != null) target = role.actual(role.bound);
                 poses.add(target);
@@ -151,7 +316,7 @@ public final class ClientScene implements SceneHandle {
             }
             Vec3 firstFrame = target.position();
             if (approaching) target = role.initial.lerp(target, blend);
-            if (options.checkApproachPath() && !alignment.containsKey(role.participant.role())) {
+            if (!role.hasStartWarp() && options.checkApproachPath() && !alignment.containsKey(role.participant.role())) {
                 Vec3 previous = current == null ? role.initial.position() : current.poses().get(role.index).position();
                 if (!SceneCollision.canApproach(role.bound, previous, target.position())) {
                     var result = new AlignmentResult(role.participant.role(), AlignmentResult.Status.BLOCKED,
@@ -163,7 +328,7 @@ public final class ClientScene implements SceneHandle {
                 }
             }
             if (!approaching && !alignment.containsKey(role.participant.role())) {
-                boolean correct = ticks > 0 || options.snapWithoutTransition()
+                boolean correct = ticks > 0 || role.hasStartWarp() || options.snapWithoutTransition()
                         || role.initial.position().distanceTo(target.position()) <= options.alignmentTolerance();
                 var result = new AlignmentResult(role.participant.role(), correct ? AlignmentResult.Status.ALIGNED
                         : AlignmentResult.Status.MISALIGNED, role.initial.position(), target.position(),
@@ -176,34 +341,125 @@ public final class ClientScene implements SceneHandle {
             poses.add(target);
             rolePositions.put(role.participant.role(), target.position());
         }
-        accept(new ScenePacket.Frame(time, approaching, poses));
+        accept(new ScenePacket.Frame(time, approaching, poses, 0, level.getGameTime(), (short) 0, 1.0F, detachedMask));
         if (!approaching) {
             while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= time) {
                 var value = definition.markers().get(marker++);
                 options.marker().accept(new PlaybackOptions.Marker(this, value.instruction(), value.seconds()));
                 if (closed()) return;
+                if (tryLocalMarkerBranch(value.instruction(), time)) return;
             }
             effects.dispatch(level, this, definition, options, subject.nativePlayback(), time,
                     () -> subject.frame().get().position(), subject.entity(),
                     role -> rolePositions.getOrDefault(role, subject.frame().get().position()),
                     role -> {
                         Role value = roles.get(role);
-                        return value == null ? null : value.entity();
+                        return value == null || value.detached ? null : value.entity();
                     }, this::closed);
             if (closed()) return;
+            if (tryLocalWindowBranch(time)) return;
         }
         finalFrame = !approaching && time >= definition.length();
     }
 
+    private boolean tryLocalMarkerBranch(String instruction, double time) {
+        if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
+        var ctx = new SceneBranch.Context(this, definition.id(), time, instruction);
+        var match = BranchEvaluator.selectMarkerBranch(definition.branches(), instruction, ctx, options.advanced().branchConditions());
+        if (match == null) return false;
+        executeLocalBranch(match.resolveTarget(definition.id()), match.id(),
+                new SceneBranch.Transition(match.blendSeconds(), SceneBlend.Curve.SMOOTHSTEP, 0.0,
+                        match.inheritBindings(), match.inheritWarpTargets(), null, null));
+        return true;
+    }
+
+    private boolean tryLocalWindowBranch(double time) {
+        if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
+        var ctx = new SceneBranch.Context(this, definition.id(), time, null);
+        var match = BranchEvaluator.selectWindowBranch(definition.branches(), time, ctx, options.advanced().branchConditions());
+        if (match == null) return false;
+        executeLocalBranch(match.resolveTarget(definition.id()), match.id(),
+                new SceneBranch.Transition(match.blendSeconds(), SceneBlend.Curve.SMOOTHSTEP, 0.0,
+                        match.inheritBindings(), match.inheritWarpTargets(), null, null));
+        return true;
+    }
+
+    private boolean tryLocalEndBranch() {
+        if (definition.branches().isEmpty() || branchDepth >= BranchEvaluator.MAX_BRANCH_DEPTH) return false;
+        var ctx = new SceneBranch.Context(this, definition.id(), seconds(), null);
+        var match = BranchEvaluator.selectEndBranch(definition.branches(), ctx, options.advanced().branchConditions());
+        if (match == null) return false;
+        executeLocalBranch(match.resolveTarget(definition.id()), match.id(),
+                new SceneBranch.Transition(match.blendSeconds(), SceneBlend.Curve.SMOOTHSTEP, 0.0,
+                        match.inheritBindings(), match.inheritWarpTargets(), null, null));
+        return true;
+    }
+
+    private void executeLocalBranch(SceneId targetId, String branchId, SceneBranch.Transition transition) {
+        if (remote != null || closed()) throw new IllegalStateException("Cannot branch an inactive or remote scene locally");
+        SceneDefinition nextDef = ClientScenes.definition(targetId);
+        if (nextDef == null) throw new IllegalArgumentException("Unknown client branch target " + targetId);
+        SceneId prevId = definition.id();
+        captureOutgoingSnapshots(seconds());
+        branchDepth++;
+
+        if (transition.playNextPrimary() != null) {
+            if (activePrimaryStop != null) activePrimaryStop.run();
+            transition.playNextPrimary().run();
+            activePrimaryStop = transition.stopNextPrimary() != null ? transition.stopNextPrimary() : () -> {};
+        } else if (options.advanced().branchSubjectSwitcher() != null) {
+            if (activePrimaryStop != null) activePrimaryStop.run();
+            Runnable stopNext = options.advanced().branchSubjectSwitcher().onBranch(targetId, transition);
+            activePrimaryStop = stopNext != null ? stopNext : () -> {};
+        }
+
+        var oldBindings = new LinkedHashMap<String, Object>();
+        if (transition.inheritBindings()) {
+            roles.forEach((k, v) -> oldBindings.put(k, v.entity() != null ? v.entity() : v.visual));
+        }
+        this.definition = nextDef;
+        this.blendConfig = options.advanced().blendOverride() != null ? options.advanced().blendOverride() : nextDef.blend();
+        this.crossfadeDuration = transition.blendSeconds();
+        this.crossfadeCurve = transition.curve();
+        this.crossfadeElapsed = 0.0;
+        this.start = level.getGameTime();
+        this.startOffsetSeconds = Math.min(nextDef.length(), transition.startAtSeconds());
+        this.marker = 0;
+        this.finalFrame = false;
+        this.effects.reset();
+        primaryBones.clear();
+        if (!subject.nativePlayback()) readBones(nextDef.primaryAnimation().getAsJsonObject("bones"), Map.of(), primaryBones, "primary");
+        roles.clear();
+        int idx = 0;
+        for (var p : nextDef.participants()) {
+            Object val = oldBindings.get(p.role());
+            roles.put(p.role(), new Role(idx++, p, val, -1, false,
+                    initialBindings.boneMappings().getOrDefault(p.role(), Map.of())));
+        }
+        before = null;
+        current = null;
+        options.advanced().branchHandler().accept(new SceneBranch.Event(this, prevId, targetId, branchId, transition.blendSeconds()));
+        tick(null);
+    }
+
     private void syncLocalPlayer(Entity player) {
-        if (player == null || !player.isAlive() || current == null) {
+        if (player == null || !player.isAlive() || current == null || postReleaseBlendOut) {
             closeControls();
             return;
         }
+        if (controlled != null && controlled != player) {
+            // Player entity instance changed (e.g. respawn) -> release stale lease immediately.
+            closeControls();
+        }
         for (Role role : roles.values()) {
             if (role.entityId != player.getId()) continue;
+            if (current.isDetached(role.index)) {
+                closeControls();
+                return;
+            }
             if (role.physical) {
-                player.setPos(latestRemoteFrame.poses().get(role.index).position());
+                BoneTrack.Pose synced = sampleRolePose(role, 0.0F);
+                player.setPos(synced.position());
                 if (remote.moveLock()) player.setDeltaMovement(Vec3.ZERO);
             }
             if (controlled != player && (role.physical && remote.moveLock() || remote.attackLock() || remote.interactionLock())) {
@@ -217,18 +473,43 @@ public final class ClientScene implements SceneHandle {
         closeControls();
     }
 
+    void collectSubscribedEntities(Map<Integer, Set<String>> entityBones) {
+        if (closed()) return;
+        for (TargetAnchor.Spec spec : definition.anchors().values()) {
+            if (spec.role() == null || spec.bone() == null) continue;
+            Role role = roles.get(spec.role());
+            if (role == null) continue;
+            Entity entity = role.entity();
+            if (entity != null) {
+                entityBones.computeIfAbsent(entity.getId(), ignored -> new java.util.HashSet<>()).add(spec.bone());
+            }
+        }
+        for (Role role : roles.values()) {
+            if (!role.ikConstraints.isEmpty()) {
+                Entity entity = role.entity();
+                if (entity != null) {
+                    var set = entityBones.computeIfAbsent(entity.getId(), ignored -> new java.util.HashSet<>());
+                    for (IkConstraint.Spec ik : role.ikConstraints) set.addAll(ik.chain());
+                }
+            }
+        }
+    }
+
     ClientActor actor(Entity entity, float partialTick) {
         if (closed() || current == null) return null;
         Role preview = null;
         for (Role role : roles.values()) {
+            if (isRoleDetached(role)) continue;
             var bound = role.entity();
             if (bound == entity) return role.actor(partialTick);
             if (preview == null && bound == null && role.visual == entity) preview = role;
         }
-        int subject = subjectId();
-        if (!primaryBones.isEmpty() && subject >= 0 && entity.getId() == subject) {
+        int subjectId = subjectId();
+        if (!primaryBones.isEmpty() && subjectId >= 0 && entity.getId() == subjectId) {
+            double t = currentSampleSeconds(partialTick);
             var pose = new BoneTrack.Pose(entity.getPosition(partialTick), new Vec3(0, entity.getYRot(), 0), BoneTrack.UNIT_SCALE);
-            return new ClientActor("primary", entity, entity, false, pose, time(partialTick), primaryBones, primaryMissing);
+            var weights = evaluateBlendWeights("primary", t, partialTick);
+            return new ClientActor("primary", entity, entity, false, pose, t, primaryBones, primaryMissing, weights, Map.of());
         }
         return preview == null ? null : preview.actor(partialTick);
     }
@@ -236,7 +517,7 @@ public final class ClientScene implements SceneHandle {
     Entity subjectFor(Entity participant, String roleName) {
         if (closed() || current == null) return null;
         Role role = roles.get(roleName);
-        if (role == null || role.entity() != participant) return null;
+        if (role == null || isRoleDetached(role) || role.entity() != participant) return null;
         int id = subjectId();
         return id < 0 ? null : level.getEntity(id);
     }
@@ -249,6 +530,7 @@ public final class ClientScene implements SceneHandle {
     void collectExtras(List<ClientActor> result, float partialTick, java.util.function.Predicate<Entity> submitted) {
         if (closed() || current == null) return;
         for (var role : roles.values()) {
+            if (isRoleDetached(role)) continue;
             Entity entity = role.entity();
             if (entity != null ? !submitted.test(entity) : role.entityId < 0) {
                 result.add(role.actor(partialTick));
@@ -257,17 +539,22 @@ public final class ClientScene implements SceneHandle {
     }
 
     CameraPose camera(Entity player, float partialTick) {
-        if (player == null || !player.isAlive()) return null;
+        if (player == null || !player.isAlive() || closed() || current == null) return null;
         var mode = remote == null ? options.camera() : remote.camera();
         if (mode == PlaybackOptions.CameraMode.VANILLA) return null;
         var actor = actor(player, partialTick);
-        int subject = subjectId();
-        if ((actor == null || !roles.containsKey(actor.role())) && subject >= 0 && player.getId() == subject
-                && current != null && (mode == PlaybackOptions.CameraMode.LOCKED || mode == PlaybackOptions.CameraMode.AUTO && definition.camera() != null)) {
+        int subjectId = subjectId();
+        if ((actor == null || !roles.containsKey(actor.role())) && subjectId >= 0 && player.getId() == subjectId
+                && (mode == PlaybackOptions.CameraMode.LOCKED || mode == PlaybackOptions.CameraMode.AUTO && definition.camera() != null)) {
+            double t = currentSampleSeconds(partialTick);
             var pose = new BoneTrack.Pose(player.getPosition(partialTick), new Vec3(0, player.getYRot(), 0), BoneTrack.UNIT_SCALE);
-            actor = new ClientActor("primary", player, player, false, pose, time(partialTick), primaryBones, primaryMissing);
+            var weights = evaluateBlendWeights("primary", t, partialTick);
+            actor = new ClientActor("primary", player, player, false, pose, t, primaryBones, primaryMissing, weights, Map.of());
         }
         if (actor == null) return null;
+        float camWeight = actor.blend().camera();
+        if (camWeight <= 1e-4F) return null;
+
         if (mode == PlaybackOptions.CameraMode.AUTO || mode == PlaybackOptions.CameraMode.FOLLOW) {
             var role = roles.get(actor.role());
             if ((role == null || role.participant.root() == null)
@@ -277,16 +564,62 @@ public final class ClientScene implements SceneHandle {
         if ((mode == PlaybackOptions.CameraMode.AUTO || mode == PlaybackOptions.CameraMode.LOCKED) && definition.camera() != null) {
             var authored = definition.camera().sample(actor.seconds());
             var anchor = new SceneSubject.Frame(actor.pose().position(), (float) actor.pose().rotation().y);
-            var position = anchor.position().add(anchor.offset(authored.position().scale(1.0 / 16)));
+            var position = anchor.position().add(anchor.offset(authored.position().scale(1.0 / 16.0)));
             var rotated = authored.rotation().add(0, anchor.yaw(), 0);
             return new CameraPose(PlaybackOptions.CameraMode.LOCKED,
-                    new BoneTrack.Pose(position, rotated, authored.scale()), actor.physical(), 0, true);
+                    new BoneTrack.Pose(position, rotated, authored.scale()), actor.physical(), 0, true, camWeight);
         }
-        return new CameraPose(mode, actor.pose(), actor.physical(), cameraBasisYaw, false);
+        return new CameraPose(mode, actor.pose(), actor.physical(), cameraBasisYaw, false, camWeight);
     }
 
-    private double time(float partialTick) {
+    private BlendEvaluator.Weights evaluateBlendWeights(String roleName, double sampleSeconds, float partialTick) {
+        double prElapsed = postReleaseBlendOut ? postReleaseElapsed + partialTick * 0.05 : 0.0;
+        double cfElapsed = crossfadeDuration > 1e-6 ? crossfadeElapsed + partialTick * 0.05 : 0.0;
+        return BlendEvaluator.evaluate(blendConfig, sampleSeconds, definition.length(),
+                postReleaseBlendOut, prElapsed, postReleaseDuration, postReleaseCurve,
+                outgoingRoleSnapshots.get(roleName), cfElapsed, crossfadeDuration, crossfadeCurve);
+    }
+
+    private double currentSampleSeconds(float partialTick) {
+        if (current == null) return 0.0;
+        if (postReleaseBlendOut) return current.seconds();
+        if (remote != null && compensator != null) {
+            return compensator.sampleSeconds(partialTick);
+        }
         return before.seconds() + (current.seconds() - before.seconds()) * partialTick;
+    }
+
+    private BoneTrack.Pose sampleRolePose(Role role, float partialTick) {
+        if (remote != null && compensator != null && !history.isEmpty()) {
+            double t = currentSampleSeconds(partialTick);
+            BoneTrack.Pose base = history.sampleRole(role.index, t, compensator.maxExtrapolationSeconds());
+            return errorSmoother.apply(role.index, base);
+        }
+        var a = before.poses().get(role.index);
+        var b = current.poses().get(role.index);
+        return a.lerp(b, partialTick);
+    }
+
+    private boolean isRoleDetached(Role role) {
+        return role.detached || (current != null && current.isDetached(role.index));
+    }
+
+    private TargetAnchor.Transform resolveClientAnchor(Role requester, String anchorId, double atSeconds) {
+        TargetAnchor.Provider provider = dynamicAnchors.get(anchorId);
+        TargetAnchor.Spec spec = definition.anchors().get(anchorId);
+        Entity targetEntity = null;
+        if (spec != null && spec.role() != null) {
+            Role targetRole = roles.get(spec.role());
+            if (targetRole != null && !isRoleDetached(targetRole)) targetEntity = targetRole.entity();
+        }
+        TargetAnchor.Transform resolved = ClientAnchorResolver.resolve(
+                targetEntity, requester.entity(), spec, provider, requester.participant.role(), atSeconds);
+        if (resolved != null) return resolved;
+        Role direct = roles.get(anchorId);
+        if (direct != null && !isRoleDetached(direct) && direct.entity() != null) {
+            return TargetAnchor.Transform.explicit(direct.entity().position(), direct.entity().getYRot());
+        }
+        return null;
     }
 
     private void readBones(com.google.gson.JsonObject source, Map<String, String> mapping,
@@ -317,23 +650,21 @@ public final class ClientScene implements SceneHandle {
     private void finish(State finalState) {
         if (closed()) return;
         state = finalState;
+        postReleaseBlendOut = false;
         closeControls();
-        if (primaryStarted) subject.stop().run();
+        if (primaryStarted && activePrimaryStop != null) {
+            activePrimaryStop.run();
+            primaryStarted = false;
+        }
     }
 
     boolean closed() {
         return state == State.FINISHED || state == State.CANCELLED;
     }
 
-    @Override
-    public State state() {
-        return state;
-    }
-
-    @Override
-    public Map<String, AlignmentResult> alignmentResults() {
-        return Map.copyOf(alignment);
-    }
+    @Override public State state() { return state; }
+    @Override public SceneId sceneId() { return definition.id(); }
+    @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
 
     @Override
     public Object binding(String role) {
@@ -343,10 +674,7 @@ public final class ClientScene implements SceneHandle {
         return entity != null ? entity : value.visual;
     }
 
-    @Override
-    public void cancel() {
-        finish(State.CANCELLED);
-    }
+    @Override public void cancel() { finish(State.CANCELLED); }
 
     @Override
     public void useWorldCoordinates(String role) {
@@ -359,9 +687,42 @@ public final class ClientScene implements SceneHandle {
     @Override
     public void follow(String role, Entity carrier) {
         Role value = localRole(role);
-        if (carrier == value.bound || !carrier.isAlive() || carrier.level() != level) throw new IllegalArgumentException("Invalid carrier");
+        if (carrier == value.bound || !carrier.isAlive() || carrier.level() != level) {
+            throw new IllegalArgumentException("Invalid carrier");
+        }
         value.motion.switchReference(() -> SceneSubject.Frame.of(carrier), value.participant.root(), seconds());
         value.carrier = carrier;
+    }
+
+    @Override
+    public void setWarpTarget(String anchorId, MotionWarp.Target target) {
+        if (remote != null || closed()) throw new IllegalStateException("Only active local scenes support direct warp updates");
+        Objects.requireNonNull(anchorId, "anchorId");
+        Objects.requireNonNull(target, "target");
+        dynamicAnchors.put(anchorId, ctx -> new TargetAnchor.Transform(
+                target.position(),
+                new org.joml.Quaternionf().rotationY((float) Math.toRadians(-target.yaw())),
+                target.yaw(),
+                new Vec3(-Math.sin(Math.toRadians(target.yaw())), 0.0, Math.cos(Math.toRadians(target.yaw()))),
+                new TargetAnchor.TargetMetrics(target.clearanceRadius() * 2.0, 1.8, 1.62, 1.0, 0.08),
+                TargetAnchor.ResolutionTier.EXPLICIT));
+    }
+
+    @Override
+    public void setAnchorProvider(String anchorId, TargetAnchor.Provider provider) {
+        if (closed()) throw new IllegalStateException("Scene has ended");
+        dynamicAnchors.put(Objects.requireNonNull(anchorId), Objects.requireNonNull(provider));
+    }
+
+    @Override
+    public void branchTo(SceneId target, SceneBranch.Transition transition) {
+        executeLocalBranch(Objects.requireNonNull(target), "imperative",
+                transition == null ? SceneBranch.Transition.IMMEDIATE : transition);
+    }
+
+    @Override
+    public void detachRole(String role) {
+        localRole(role).detached = true;
     }
 
     private Role localRole(String name) {
@@ -371,7 +732,13 @@ public final class ClientScene implements SceneHandle {
         return role;
     }
 
-    public record CameraPose(PlaybackOptions.CameraMode mode, BoneTrack.Pose pose, boolean physical, double baseYaw, boolean authored) {}
+    public record CameraPose(PlaybackOptions.CameraMode mode, BoneTrack.Pose pose, boolean physical,
+                             double baseYaw, boolean authored, float blendWeight) {
+        public CameraPose(PlaybackOptions.CameraMode mode, BoneTrack.Pose pose, boolean physical,
+                          double baseYaw, boolean authored) {
+            this(mode, pose, physical, baseYaw, authored, 1.0F);
+        }
+    }
 
     private final class Role {
         final SceneDefinition.Participant participant;
@@ -382,9 +749,12 @@ public final class ClientScene implements SceneHandle {
         final boolean physical;
         final RoleMotion motion;
         final BoneTrack.Pose initial;
+        final MotionWarpSolver warpSolver;
+        final List<IkConstraint.Spec> ikConstraints;
         final Map<String, BoneTrack> bones = new LinkedHashMap<>();
         final Set<String> missing = ClientActor.diagnostics();
         Entity carrier;
+        boolean detached;
 
         Role(int index, SceneDefinition.Participant participant, Object value, int entityId, boolean physical,
              Map<String, String> mapping) {
@@ -396,7 +766,7 @@ public final class ClientScene implements SceneHandle {
             visual = value == null && entityId < 0 ? ClientAssets.preview(level, participant) : value;
             carrier = options == null ? null : options.carrier();
             motion = subject == null ? null : new RoleMotion(carrier == null ? subject.frame()
-                    : () -> SceneSubject.Frame.of(options.carrier()));
+                    : () -> SceneSubject.Frame.of(carrier));
             initial = bound == null ? BoneTrack.IDENTITY : actual(bound);
             participant.bones().forEach((authoredName, track) -> {
                 String name = mapping.getOrDefault(authoredName, authoredName);
@@ -404,6 +774,21 @@ public final class ClientScene implements SceneHandle {
                     LOGGER.warn("Scene {} role {} maps multiple tracks to {}", definition.id(), participant.role(), name);
                 }
             });
+            var warpList = new ArrayList<MotionWarp.Window>(participant.motionWarping());
+            if (options != null) {
+                var extraWarp = options.advanced().roleWarpWindows().get(participant.role());
+                if (extraWarp != null) warpList.addAll(extraWarp);
+            }
+            this.warpSolver = (subject != null && !warpList.isEmpty())
+                    ? new MotionWarpSolver(warpList, initial, t -> motion.sample(participant.root(), t))
+                    : null;
+
+            var ikList = new ArrayList<IkConstraint.Spec>(participant.ikConstraints());
+            if (options != null) {
+                var extraIk = options.advanced().roleIkConstraints().get(participant.role());
+                if (extraIk != null) ikList.addAll(extraIk);
+            }
+            this.ikConstraints = List.copyOf(ikList);
         }
 
         Entity entity() {
@@ -415,17 +800,47 @@ public final class ClientScene implements SceneHandle {
                     && (carrier == null || carrier.isAlive() && !carrier.isRemoved() && carrier.level() == level);
         }
 
+        boolean hasStartWarp() {
+            return warpSolver != null && warpSolver.hasWindows();
+        }
+
+        BoneTrack.Pose sampleLocal(double time) {
+            if (warpSolver != null && warpSolver.hasWindows()) {
+                return warpSolver.solve(time, t -> motion.sample(participant.root(), t), anchorId -> {
+                    TargetAnchor.Transform resolved = resolveClientAnchor(this, anchorId, time);
+                    return resolved == null ? null : MotionWarp.Target.fromAnchor(resolved);
+                });
+            }
+            return motion.sample(participant.root(), time);
+        }
+
         BoneTrack.Pose actual(Entity entity) {
             return new BoneTrack.Pose(entity.position(), new Vec3(0, entity.getYRot(), 0), BoneTrack.UNIT_SCALE);
         }
 
         ClientActor actor(float partialTick) {
             Entity entity = entity();
-            var a = before.poses().get(index);
-            var b = current.poses().get(index);
-            double time = time(partialTick);
+            double time = currentSampleSeconds(partialTick);
+            BoneTrack.Pose rootPose = sampleRolePose(this, partialTick);
+            BlendEvaluator.Weights weights = evaluateBlendWeights(participant.role(), time, partialTick);
+            if (weights.isCrossfading()) {
+                rootPose = BlendEvaluator.crossfadePose(weights.outgoing().root(), rootPose, weights.crossfadeProgress());
+            }
+            if (weights.root() < 0.9999F && entity != null) {
+                BoneTrack.Pose live = new BoneTrack.Pose(entity.getPosition(partialTick),
+                        new Vec3(0.0, entity.getYRot(), 0.0), BoneTrack.UNIT_SCALE);
+                rootPose = BlendEvaluator.crossfadePose(live, rootPose, weights.root());
+            }
+
+            Map<String, SolvedBoneOverride> solvedIk = Map.of();
+            if (!ikConstraints.isEmpty() && weights.bones() > 1e-4F) {
+                boolean hasBend = PlayerPoseOwnership.hasBendSupport(entity);
+                solvedIk = ClientIkEvaluator.evaluate(entity, rootPose, ikConstraints,
+                        anchorId -> resolveClientAnchor(this, anchorId, time), time, hasBend);
+            }
+
             return new ClientActor(participant.role(), entity == null ? visual : entity, entity, physical,
-                    a.lerp(b, partialTick), time, bones, missing);
+                    rootPose, time, bones, missing, weights, solvedIk);
         }
     }
 }

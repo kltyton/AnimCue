@@ -4,10 +4,12 @@ import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
 import com.kltyton.interactiveanimation.scene.playback.ServerScenes;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -16,7 +18,6 @@ public final class InteractiveAnimationFabric implements ModInitializer {
 
     @Override
     public void onInitialize() {
-
         ServerScenes.install(new SceneTransport() {
             @Override
             public boolean available(ServerPlayer player) {
@@ -32,5 +33,7 @@ public final class InteractiveAnimationFabric implements ModInitializer {
         });
         ServerTickEvents.END_SERVER_TICK.register(ServerScenes::tick);
         ServerLifecycleEvents.SERVER_STOPPING.register(ServerScenes::shutdown);
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> ServerScenes.onPlayerDisconnect(handler.getPlayer()));
+        ServerChunkEvents.CHUNK_UNLOAD.register((world, chunk) -> ServerScenes.onChunkUnload(world, chunk.getPos()));
     }
 }

@@ -3,6 +3,8 @@ package com.kltyton.interactiveanimation.client.compat.playeranim;
 import com.kltyton.interactiveanimation.client.playback.ClientActor;
 import com.kltyton.interactiveanimation.client.playback.ClientScenes;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
+import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
+import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import dev.kosmx.playerAnim.api.TransformType;
 import dev.kosmx.playerAnim.api.layered.IAnimation;
 import dev.kosmx.playerAnim.core.util.Vec3f;
@@ -24,54 +26,89 @@ final class PlayerAnimatorSceneLayer implements IAnimation {
     @Override
     public boolean isActive() {
         ClientActor actor = ClientScenes.actor(player, partialTick);
-        return actor != null && !actor.bones().isEmpty();
+        return actor != null && actor.hasActivePose();
     }
 
     @Override
     public Vec3f get3DTransform(String modelName, TransformType type, float tickDelta, Vec3f value0) {
         ClientActor actor = ClientScenes.actor(player, tickDelta);
-        if (actor == null) return value0;
+        if (actor == null || !actor.hasActivePose()) return value0;
         var bones = actor.bones();
-        BoneTrack track = switch (modelName) {
-            // PlayerAnimator uses "body" for whole-avatar motion and "torso" for the chest part.
-            // Keep "body" neutral when only "body" is authored so interactive_animation:root owns whole-avatar motion.
-            case "body" -> bones.containsKey("torso") ? bones.get("body") : null;
-            case "torso" -> bones.getOrDefault("torso", bones.get("body"));
-            case "head" -> bones.get("head");
-            case "rightArm" -> bones.get("right_arm");
-            case "leftArm" -> bones.get("left_arm");
-            case "rightLeg" -> bones.get("right_leg");
-            case "leftLeg" -> bones.get("left_leg");
-            case "rightItem" -> bones.get("right_item");
-            case "leftItem" -> bones.get("left_item");
-            default -> bones.get(modelName);
+        String canonicalName = switch (modelName) {
+            case "body" -> bones.containsKey("torso") ? "body" : null;
+            case "torso" -> bones.containsKey("torso") ? "torso" : "body";
+            case "head" -> "head";
+            case "rightArm" -> "right_arm";
+            case "leftArm" -> "left_arm";
+            case "rightLeg" -> "right_leg";
+            case "leftLeg" -> "left_leg";
+            case "rightItem" -> "right_item";
+            case "leftItem" -> "left_item";
+            default -> modelName;
         };
-        if (track == null) {
+        BoneTrack track = canonicalName == null ? null : bones.get(canonicalName);
+        SolvedBoneOverride ik = canonicalName == null ? null : actor.ikOverride(canonicalName);
+        if (track == null && ik == null) {
             return modelName.equals("body") ? Vec3f.ZERO : value0;
         }
-        var pose = track.sample(actor.seconds());
+        float w = actor.boneBlendWeight();
         return switch (type) {
             case POSITION -> {
-                if (!track.hasPosition()) yield value0;
-                Vec3f base = basePosition(modelName);
-                yield new Vec3f(
-                        base.getX() + (float) pose.position().x,
-                        base.getY() - (float) pose.position().y,
-                        base.getZ() + (float) pose.position().z
-                );
+                float x = value0.getX();
+                float y = value0.getY();
+                float z = value0.getZ();
+                if (track != null && track.hasPosition()) {
+                    var pose = actor.sampleBone(canonicalName, track);
+                    Vec3f base = basePosition(modelName);
+                    x = BlendEvaluator.lerp(x, base.getX() + (float) pose.position().x, w);
+                    y = BlendEvaluator.lerp(y, base.getY() - (float) pose.position().y, w);
+                    z = BlendEvaluator.lerp(z, base.getZ() + (float) pose.position().z, w);
+                }
+                if (ik != null && ik.hasPosition() && ik.weight() > 1e-4F) {
+                    float ikW = ik.weight() * w;
+                    x += (float) ik.positionDeltaPx().x * ikW;
+                    y -= (float) ik.positionDeltaPx().y * ikW;
+                    z += (float) ik.positionDeltaPx().z * ikW;
+                }
+                yield new Vec3f(x, y, z);
             }
             case ROTATION -> {
-                if (!track.hasRotation()) yield value0;
-                yield new Vec3f(
-                        radians(pose.rotation().x),
-                        radians(pose.rotation().y),
-                        radians(pose.rotation().z)
-                );
+                float rx = value0.getX();
+                float ry = value0.getY();
+                float rz = value0.getZ();
+                if (track != null && track.hasRotation()) {
+                    var pose = actor.sampleBone(canonicalName, track);
+                    rx = BlendEvaluator.lerpAngleRad(rx, radians(pose.rotation().x), w);
+                    ry = BlendEvaluator.lerpAngleRad(ry, radians(pose.rotation().y), w);
+                    rz = BlendEvaluator.lerpAngleRad(rz, radians(pose.rotation().z), w);
+                }
+                if (ik != null && ik.hasRotation() && ik.weight() > 1e-4F) {
+                    float ikW = ik.weight() * w;
+                    float ikRx = radians(ik.rotationDeg().x);
+                    float ikRy = radians(ik.rotationDeg().y);
+                    float ikRz = radians(ik.rotationDeg().z);
+                    if (ik.additiveRotation()) {
+                        rx += ikRx * ikW;
+                        ry += ikRy * ikW;
+                        rz += ikRz * ikW;
+                    } else {
+                        rx = BlendEvaluator.lerpAngleRad(rx, ikRx, ikW);
+                        ry = BlendEvaluator.lerpAngleRad(ry, ikRy, ikW);
+                        rz = BlendEvaluator.lerpAngleRad(rz, ikRz, ikW);
+                    }
+                }
+                yield new Vec3f(rx, ry, rz);
             }
             case BEND -> {
-                if (!track.hasBend()) yield Vec3f.ZERO;
-                var bend = track.bend().sample(actor.seconds());
-                yield new Vec3f(0.0F, radians(bend.x), 0.0F);
+                float bendVal = value0.getY();
+                if (track != null && track.hasBend()) {
+                    var bend = actor.sampleBend(canonicalName, track);
+                    bendVal = BlendEvaluator.lerp(bendVal, radians(bend.x), w);
+                }
+                if (ik != null && ik.hasBend() && ik.weight() > 1e-4F) {
+                    bendVal = BlendEvaluator.lerp(bendVal, radians(ik.bendDeg().x), ik.weight() * w);
+                }
+                yield new Vec3f(0.0F, bendVal, 0.0F);
             }
         };
     }

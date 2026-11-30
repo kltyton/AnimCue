@@ -1,0 +1,154 @@
+{
+  "format_version": "1.8.0",
+  "animations": {
+    "animation.universal.grab": {
+      "animation_length": 1.2,
+      "bones": {},
+      "timeline": {
+        "0.35": "grab_contact",
+        "0.45": "check_escape",
+        "0.90": "release"
+      }
+    },
+    "animation.universal.grab_escape": {
+      "animation_length": 0.6,
+      "bones": {}
+    }
+  },
+  "interactive_animation:interactions": {
+    "animation.universal.grab": {
+      "blend": {
+        "in": { "seconds": 0.15, "curve": "smoothstep" },
+        "out": { "seconds": 0.20, "curve": "ease_out_quad", "mode": "post_release" }
+      },
+      "anchors": {
+        "victim_stand": {
+          "role": "victim",
+          "semantic": "front_chest",
+          "clearance": true,
+          "margin": 0.12,
+          "ground_snap": true
+        },
+        "victim_left_grip": {
+          "role": "victim",
+          "bone": "left_arm",
+          "offset": [0, -2, 2],
+          "fallback": "left_shoulder"
+        },
+        "victim_right_grip": {
+          "role": "victim",
+          "bone": "right_arm",
+          "offset": [0, -2, 2],
+          "fallback": "right_shoulder"
+        },
+        "victim_head": {
+          "role": "victim",
+          "bone": "head",
+          "fallback": "eye"
+        }
+      },
+      "participants": [
+        {
+          "role": "attacker",
+          "type": "entity",
+          "id": "minecraft:player",
+          "motion_warping": [
+            {
+              "id": "approach_victim",
+              "start": 0.0,
+              "end": 0.35,
+              "target": "victim_stand",
+              "mode": "hybrid_approach",
+              "axes": "xz",
+              "warp_yaw": true,
+              "max_distance": 5.0
+            }
+          ],
+          "ik": [
+            {
+              "id": "aim_upper_body",
+              "type": "aim",
+              "chain": ["torso", "head"],
+              "weights": [0.35, 0.65],
+              "target": "victim_head",
+              "max_yaw": 75.0,
+              "max_pitch": 60.0,
+              "weight": { "0.0": 0.0, "0.20": 1.0, "0.95": 1.0, "1.15": 0.0 }
+            },
+            {
+              "id": "left_hand_grip",
+              "type": "two_bone",
+              "chain": ["left_arm"],
+              "target": "victim_left_grip",
+              "pole_hint": [0.35, -0.75, -0.55],
+              "weight": { "0.15": 0.0, "0.35": 1.0, "0.90": 1.0, "1.10": 0.0 }
+            },
+            {
+              "id": "right_hand_grip",
+              "type": "two_bone",
+              "chain": ["right_arm"],
+              "target": "victim_right_grip",
+              "pole_hint": [-0.35, -0.75, -0.55],
+              "weight": { "0.15": 0.0, "0.35": 1.0, "0.90": 1.0, "1.10": 0.0 }
+            }
+          ],
+          "bones": {
+            "interactive_animation:root": {
+              "position": { "0.0": [0, 0, 0], "0.35": [0, 0, 24], "1.2": [0, 0, 24] }
+            },
+            "right_arm": {
+              "rotation": { "0.0": [0, 0, 0], "0.35": [-85, 0, 0], "1.2": [0, 0, 0] }
+            },
+            "left_arm": {
+              "rotation": { "0.0": [0, 0, 0], "0.35": [-85, 0, 0], "1.2": [0, 0, 0] }
+            }
+          }
+        },
+        {
+          "role": "victim",
+          "type": "entity",
+          "id": "minecraft:zombie",
+          "bones": {
+            "head": {
+              "rotation": { "0.35": [-18, 0, 0], "0.90": [-18, 0, 0], "1.2": [0, 0, 0] }
+            }
+          }
+        }
+      ],
+      "branches": [
+        {
+          "id": "counter_escape",
+          "trigger": "marker",
+          "marker": "check_escape",
+          "condition": "victim_escaped",
+          "target": "animation.universal.grab_escape",
+          "blend_seconds": 0.18,
+          "priority": 10
+        }
+      ]
+    },
+    "animation.universal.grab_escape": {
+      "blend": {
+        "out": { "seconds": 0.18, "curve": "smoothstep", "mode": "post_release" }
+      },
+      "participants": [
+        {
+          "role": "attacker",
+          "type": "entity",
+          "id": "minecraft:player",
+          "bones": {
+            "interactive_animation:root": {
+              "position": { "0.0": [0, 0, 0], "0.35": [0, 0, -16], "0.6": [0, 0, -16] }
+            }
+          }
+        },
+        {
+          "role": "victim",
+          "type": "entity",
+          "id": "minecraft:zombie",
+          "bones": {}
+        }
+      ]
+    }
+  }
+}
