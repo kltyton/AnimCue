@@ -1,16 +1,20 @@
 package com.kltyton.interactiveanimation.scene.network;
 
+import com.kltyton.interactiveanimation.api.BoneMask;
 import com.kltyton.interactiveanimation.api.PlaybackOptions;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneLayer;
 import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneReader;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
@@ -53,23 +57,33 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
     public record Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
                         boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles,
                         SceneBlend.Config blend, double latencyCompensationScale, int clientStaleTimeoutTicks,
-                        UUID predictionId) {
+                        UUID predictionId, SceneLayer.Config layer) {
         public Start {
             roles = List.copyOf(roles);
             blend = blend == null ? SceneBlend.Config.NONE : blend;
+            layer = layer == null ? SceneLayer.Config.BASE : layer;
+        }
+
+        public Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
+                     boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles,
+                     SceneBlend.Config blend, double latencyCompensationScale, int clientStaleTimeoutTicks,
+                     UUID predictionId) {
+            this(scene, subjectId, nativePrimary, camera, moveLock, attackLock, interactionLock, roles,
+                    blend, latencyCompensationScale, clientStaleTimeoutTicks, predictionId, SceneLayer.Config.BASE);
         }
 
         public Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
                      boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles,
                      SceneBlend.Config blend, double latencyCompensationScale, int clientStaleTimeoutTicks) {
             this(scene, subjectId, nativePrimary, camera, moveLock, attackLock, interactionLock, roles,
-                    blend, latencyCompensationScale, clientStaleTimeoutTicks, null);
+                    blend, latencyCompensationScale, clientStaleTimeoutTicks, null, SceneLayer.Config.BASE);
         }
 
         public Start(SceneId scene, int subjectId, boolean nativePrimary, PlaybackOptions.CameraMode camera,
                      boolean moveLock, boolean attackLock, boolean interactionLock, List<Role> roles) {
             this(scene, subjectId, nativePrimary, camera, moveLock, attackLock, interactionLock, roles,
-                    SceneBlend.Config.NONE, 1.0, SceneRecovery.Policy.DEFAULT.clientStaleTimeoutTicks(), null);
+                    SceneBlend.Config.NONE, 1.0, SceneRecovery.Policy.DEFAULT.clientStaleTimeoutTicks(),
+                    null, SceneLayer.Config.BASE);
         }
     }
 
@@ -172,8 +186,9 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             double latencyScale = input.readDouble();
             int staleTimeout = input.readVarInt();
             UUID predId = input.readBoolean() ? input.readUUID() : null;
+            SceneLayer.Config layer = readLayer(input);
             start = new Start(id, subjectId, nativePrimary, camera, movement, attack, interaction, roles,
-                    blend, latencyScale, Math.max(5, staleTimeout), predId);
+                    blend, latencyScale, Math.max(5, staleTimeout), predId, layer);
         } else if (type == 3) {
             var id = new SceneId(input.readUtf(512), input.readUtf(512));
             double crossfade = input.readDouble();
@@ -255,6 +270,7 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             output.writeVarInt(start.clientStaleTimeoutTicks);
             output.writeBoolean(start.predictionId != null);
             if (start.predictionId != null) output.writeUUID(start.predictionId);
+            writeLayer(output, start.layer);
         } else if (type == 3) {
             output.writeUtf(branch.scene.file(), 512);
             output.writeUtf(branch.scene.animation(), 512);
@@ -352,6 +368,53 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
         output.writeBoolean(phase.root());
         output.writeBoolean(phase.bones());
         output.writeBoolean(phase.camera());
+    }
+
+    private static SceneLayer.Config readLayer(FriendlyByteBuf input) {
+        if (!input.readBoolean()) return SceneLayer.Config.BASE;
+        int order = input.readVarInt();
+        SceneLayer.BlendMode mode = input.readEnum(SceneLayer.BlendMode.class);
+        float weight = input.readFloat();
+        boolean additiveRoot = input.readBoolean();
+        boolean allByDefault = input.readBoolean();
+        boolean rootMotion = input.readBoolean();
+        boolean cameraControl = input.readBoolean();
+        int boneCount = count(input, 256);
+        Set<String> bones = new LinkedHashSet<>(boneCount);
+        for (int i = 0; i < boneCount; i++) bones.add(input.readUtf(256));
+        BoneMask mask = allByDefault
+                ? BoneMask.exclude(bones, rootMotion, cameraControl)
+                : BoneMask.include(bones, rootMotion, cameraControl);
+        return new SceneLayer.Config(order, mode, mask, weight, additiveRoot);
+    }
+
+    private static void writeLayer(FriendlyByteBuf output, SceneLayer.Config layer) {
+        boolean custom = layer != null && !isDefaultBaseLayer(layer);
+        output.writeBoolean(custom);
+        if (!custom) return;
+        output.writeVarInt(layer.layerOrder());
+        output.writeEnum(layer.mode());
+        output.writeFloat(layer.weight());
+        output.writeBoolean(layer.additiveRoot());
+        BoneMask mask = layer.mask();
+        output.writeBoolean(mask.allBonesByDefault());
+        output.writeBoolean(mask.controlsRootMotion());
+        output.writeBoolean(mask.controlsCamera());
+        Set<String> bones = mask.allBonesByDefault() ? mask.excludedBones() : mask.includedBones();
+        output.writeVarInt(bones.size());
+        for (String bone : bones) output.writeUtf(bone, 256);
+    }
+
+    private static boolean isDefaultBaseLayer(SceneLayer.Config layer) {
+        BoneMask mask = layer.mask();
+        return layer.layerOrder() == 0
+                && layer.mode() == SceneLayer.BlendMode.OVERRIDE
+                && Math.abs(layer.weight() - 1.0F) < 1.0e-5F
+                && !layer.additiveRoot()
+                && mask.allBonesByDefault()
+                && mask.excludedBones().isEmpty()
+                && mask.controlsRootMotion()
+                && mask.controlsCamera();
     }
 
     private static Vec3 readVector(FriendlyByteBuf input) {

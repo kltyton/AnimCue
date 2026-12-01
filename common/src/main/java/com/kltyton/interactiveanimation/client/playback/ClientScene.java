@@ -688,6 +688,7 @@ public final class ClientScene implements SceneHandle {
 
     CameraPose camera(Entity player, float partialTick) {
         if (player == null || !player.isAlive() || closed() || current == null) return null;
+        if (!layer().mask().controlsCamera()) return null;
         var mode = remote == null ? options.camera() : remote.camera();
         if (mode == PlaybackOptions.CameraMode.VANILLA) return null;
         var actor = actor(player, partialTick);
@@ -813,7 +814,10 @@ public final class ClientScene implements SceneHandle {
     @Override public State state() { return state; }
     @Override public SceneId sceneId() { return definition.id(); }
     @Override public UUID sessionId() { return sessionId; }
-    @Override public SceneLayer.Config layer() { return options != null ? options.advanced().layer() : SceneLayer.Config.BASE; }
+    @Override public SceneLayer.Config layer() {
+        if (remote != null) return remote.layer();
+        return options != null ? options.advanced().layer() : SceneLayer.Config.BASE;
+    }
     @Override public void setVariable(String name, double value) { molangVars.set(name, value); }
     @Override public double getVariable(String name) { return molangVars.get(name); }
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
@@ -849,26 +853,28 @@ public final class ClientScene implements SceneHandle {
         }
     }
 
-    /** Extracts lock-free immutable {@link RenderPoseSnapshot} entries for every bound entity in this scene (A08/A09). */
-    void extractSnapshots(Map<Integer, RenderPoseSnapshot> out, long revision) {
+    /** Collects per-entity layer samples for multi-scene composition before publishing {@link RenderPoseSnapshot}s (A08/A09/A16). */
+    void collectEntitySamples(Map<Integer, List<ClientScenes.EntityLayerEntry>> out) {
         if (closed() || current == null) return;
         for (Role role : roles.values()) {
             if (isRoleDetached(role)) continue;
             Entity entity = role.entity();
             if (entity == null) continue;
-            ClientActor sampled = role.actor(0.0F);
-            Map<String, BoneTrack.Pose> bonePoses = new LinkedHashMap<>(sampled.bones().size());
-            Map<String, Vec3> boneBends = new LinkedHashMap<>();
-            sampled.bones().forEach((boneName, track) -> {
-                bonePoses.put(boneName, sampled.sampleBone(boneName, track));
-                if (track.hasBend()) {
-                    boneBends.put(boneName, sampled.sampleBend(boneName, track));
-                }
-            });
-            out.put(entity.getId(), new RenderPoseSnapshot(
-                    entity.getId(), sessionId, sampled.role(), sampled.physical(),
-                    sampled.pose(), sampled.rootBlendWeight(), sampled.boneBlendWeight(),
-                    bonePoses, boneBends, sampled.ikOverrides(), revision));
+            out.computeIfAbsent(entity.getId(), ignored -> new ArrayList<>(2))
+                    .add(new ClientScenes.EntityLayerEntry(this, role.actor(0.0F)));
+        }
+        int subjId = subjectId();
+        if (!primaryBones.isEmpty() && subjId >= 0) {
+            Entity subjEntity = level.getEntity(subjId);
+            if (subjEntity != null) {
+                double t = currentSampleSeconds(0.0F);
+                var pose = new BoneTrack.Pose(subjEntity.getPosition(0.0F), new Vec3(0, subjEntity.getYRot(), 0), BoneTrack.UNIT_SCALE);
+                var weights = evaluateBlendWeights("primary", t, 0.0F);
+                var primaryActor = new ClientActor("primary", subjEntity, subjEntity, false, pose, t,
+                        primaryBones, primaryMissing, weights, Map.of());
+                out.computeIfAbsent(subjId, ignored -> new ArrayList<>(2))
+                        .add(new ClientScenes.EntityLayerEntry(this, primaryActor));
+            }
         }
     }
 

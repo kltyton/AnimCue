@@ -189,7 +189,7 @@ final class ServerScene implements SceneHandle {
                 options.lockDrivenMovement(), options.lockAttack(), options.lockInteraction(), wire,
                 effectiveBlend(def), options.advanced().latencyCompensationScale(),
                 options.advanced().recoveryPolicy().clientStaleTimeoutTicks(),
-                options.advanced().predictionId());
+                options.advanced().predictionId(), options.advanced().layer());
     }
 
     private SceneBlend.Config effectiveBlend(SceneDefinition def) {
@@ -546,8 +546,14 @@ final class ServerScene implements SceneHandle {
                 }
                 // A10/A11/A14: World-aware VoxelShape, ceiling, fluid, cliff, and bystander motion correction
                 if (motionPolicy.enabled()) {
+                    Vec3 authoredPos = pose.position();
+                    Vec3 terrainDesired = motionPolicy.stepUpSlabsAndStairs()
+                            ? authoredPos.add(0.0, role.terrainLiftY, 0.0) : authoredPos;
                     WorldMotionCorrector.Result corrected = WorldMotionCorrector.correctStep(
-                            level, role.entity, role.entity.position(), pose.position(), entities, motionPolicy);
+                            level, role.entity, role.entity.position(), terrainDesired, entities, motionPolicy);
+                    if (motionPolicy.stepUpSlabsAndStairs()) {
+                        role.terrainLiftY = corrected.adjustedPosition().y - authoredPos.y;
+                    }
                     pose = new BoneTrack.Pose(corrected.adjustedPosition(), pose.rotation(), pose.scale());
                     if (corrected.adjustments().contains(WorldMotionCorrector.Adjustment.HAZARD_AVOIDED)
                             || corrected.adjustments().contains(WorldMotionCorrector.Adjustment.CLIFF_CLAMPED)) {
@@ -615,7 +621,8 @@ final class ServerScene implements SceneHandle {
         }
 
         boolean isEnd = !approaching && seconds >= definition.length();
-        publish(seconds, approaching, poses, detachedMask, clock.effectivePlaybackRate(), isEnd || forceNextBroadcast);
+        publish(seconds, approaching, poses, detachedMask, clock.effectivePlaybackRate(),
+                isEnd || forceNextBroadcast || stepping);
         forceNextBroadcast = false;
         finalFrame = isEnd;
     }
@@ -1271,6 +1278,7 @@ final class ServerScene implements SceneHandle {
         Entity carrier;
         Vec3 lastExpectedPos;
         Vec3 lastSafePos;
+        double terrainLiftY;
         boolean detached;
 
         Role(int index, SceneDefinition.Participant participant, Entity entity, Role previous) {
@@ -1290,6 +1298,7 @@ final class ServerScene implements SceneHandle {
                 this.leases.addAll(previous.leases);
                 previous.leases.clear();
                 this.detached = previous.detached;
+                this.terrainLiftY = previous.terrainLiftY;
                 if (previous.lastSafePos != null) this.lastSafePos = previous.lastSafePos;
             }
             var windows = new ArrayList<MotionWarp.Window>(participant.motionWarping());

@@ -1211,8 +1211,11 @@ public final class AnimCueEngineSelfTest {
         comp.onAuthoritativeFrame(8, 0.2, false, (short) 0, 1.0F);
         assertTrue(comp.lastAcceptedSequence() == 10, "Out-of-order sequence 8 rejected");
         comp.onAuthoritativeFrame(11, 1.05, false, (short) 0, 0.0F);
+        assertNear(1.05, comp.renderedSeconds(), 1e-5, "Frozen rate=0.0 immediately updates renderedSeconds on arrival");
         comp.advanceTick(0.05);
         assertNear(1.05, comp.renderedSeconds(), 1e-5, "Frozen rate=0.0 holds timeline steady");
+        comp.onAuthoritativeFrame(12, 1.10, false, (short) 0, 0.0F);
+        assertNear(1.10, comp.renderedSeconds(), 1e-5, "/tick step 1 immediately advances frozen client timeline by +0.05s");
 
         // A05: TickRateClock freeze / step / rate scale / low-TPS bounded catchup
         TickRateClock clock = new TickRateClock(TickRateClock.Mode.TICK_RATE_AWARE, 0.0);
@@ -1248,6 +1251,12 @@ public final class AnimCueEngineSelfTest {
                 FluidEnvironmentSensor.FluidSample.DRY, WorldMotionCorrector.Policy.DEFAULT);
         assertNear(64.5, stepRes.adjustedPosition().y, 1e-5, "VoxelShape slab steps up to 64.5");
         assertTrue(stepRes.adjustments().contains(WorldMotionCorrector.Adjustment.VOXEL_STEP_UP), "VOXEL_STEP_UP flagged");
+        // Consecutive step (0.0 -> 0.5 -> 1.0): preserve accumulated terrainLiftY across slab -> stair/platform
+        double terrainLiftY = stepRes.adjustedPosition().y - desired.y;
+        Vec3 nextDesired = new Vec3(2.0, 64.0 + terrainLiftY, 0.0);
+        var stepRes2 = WorldMotionCorrector.correctPure(stepRes.adjustedPosition(), nextDesired, 1.8, 65.0, 3.0,
+                FluidEnvironmentSensor.FluidSample.DRY, WorldMotionCorrector.Policy.STRICT_SAFE);
+        assertNear(65.0, stepRes2.adjustedPosition().y, 1e-5, "Consecutive step climbs from 64.5 to 65.0");
 
         var ceilRes = WorldMotionCorrector.correctPure(from, desired, 1.8, 64.0, 1.2,
                 FluidEnvironmentSensor.FluidSample.DRY, WorldMotionCorrector.Policy.DEFAULT);
@@ -1351,6 +1360,43 @@ public final class AnimCueEngineSelfTest {
         assertNear(55.0, composed.bones().get("right_arm").rotation().x, 1e-4,
                 "right_arm = lerp(10, 90, 0.5) + 5 = 55 deg");
         assertNear(24.0, composed.bends().get("right_arm").x, 1e-4, "right_arm bend = lerp(10, 30, 0.5) + 4 = 24 deg");
+
+        // A15/A16 Regression: ScenePacket.Start wire round-trip of SceneLayer.Config + 3-layer lower(35) + upper(45) + additive(10*0.5)=50
+        SceneLayer.Config addLeftArmCfg = SceneLayer.Config.additiveOverlay(2, BoneMask.LEFT_ARM, 0.5F);
+        ScenePacket.Start startWire = new ScenePacket.Start(
+                new SceneId("test:layer.animation.json", "animation.layer"), 1, false,
+                PlaybackOptions.CameraMode.AUTO, false, false, false,
+                List.of(new ScenePacket.Role(1, null, null, false, Map.of())),
+                SceneBlend.Config.NONE, 1.0, 20, null, addLeftArmCfg);
+        ScenePacket pktOut = new ScenePacket(UUID.randomUUID(), startWire,
+                new ScenePacket.Frame(0.0, false, List.of(BoneTrack.IDENTITY), 1, 1L, (short) 0, 1.0F, 0L));
+        FriendlyByteBuf layerBuf = new FriendlyByteBuf(Unpooled.buffer());
+        pktOut.write(layerBuf);
+        ScenePacket pktIn = ScenePacket.read(layerBuf);
+        SceneLayer.Config decodedLayer = pktIn.start().layer();
+        assertTrue(decodedLayer.layerOrder() == 2 && decodedLayer.mode() == SceneLayer.BlendMode.ADDITIVE,
+                "ScenePacket.Start preserves SceneLayer order & ADDITIVE mode over wire");
+        assertNear(0.5, decodedLayer.weight(), 1e-5, "ScenePacket.Start preserves layer weight=0.5");
+        assertTrue(decodedLayer.mask().includesBone("left_arm") && !decodedLayer.mask().includesBone("left_leg"),
+                "ScenePacket.Start preserves BoneMask.LEFT_ARM");
+
+        var lower35 = new PoseLayerCompositor.LayerSample(
+                new SceneLayer.Config(0, SceneLayer.BlendMode.OVERRIDE, BoneMask.LOWER_BODY, 1.0F, false),
+                BoneTrack.IDENTITY, 1.0F, 1.0F,
+                Map.of("left_leg", new BoneTrack.Pose(Vec3.ZERO, new Vec3(35, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of(), Map.of());
+        var upper45 = new PoseLayerCompositor.LayerSample(
+                new SceneLayer.Config(1, SceneLayer.BlendMode.OVERRIDE, BoneMask.UPPER_BODY, 1.0F, false),
+                BoneTrack.IDENTITY, 0.0F, 1.0F,
+                Map.of("left_arm", new BoneTrack.Pose(Vec3.ZERO, new Vec3(45, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of(), Map.of());
+        var addLeft5 = new PoseLayerCompositor.LayerSample(
+                decodedLayer, BoneTrack.IDENTITY, 0.0F, 1.0F,
+                Map.of("left_arm", new BoneTrack.Pose(Vec3.ZERO, new Vec3(10, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of(), Map.of());
+        var triComposed = PoseLayerCompositor.compose(List.of(addLeft5, upper45, lower35));
+        assertNear(35.0, triComposed.bones().get("left_leg").rotation().x, 1e-4, "Multi-layer snapshot retains left_leg=35 deg");
+        assertNear(50.0, triComposed.bones().get("left_arm").rotation().x, 1e-4, "Multi-layer snapshot composes left_arm=45+10*0.5=50 deg");
 
         // A17: CompositeSceneRuntime (SEQUENCE + NESTED parent/child cancel cascade)
         SceneId stepA = new SceneId("test:comp.animation.json", "animation.a");

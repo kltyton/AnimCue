@@ -117,19 +117,20 @@ public final class TerrainSensor {
         double flatMoved = Math.hypot(slid.x - from.x, slid.z - from.z);
 
         // If blocked horizontally and step-up is allowed, attempt lifting by maxStepUp then dropping onto VoxelShape.
-        if (maxStepUp > 0.05 && flatWanted > 0.02 && flatMoved < flatWanted * 0.85) {
-            Vec3 liftedFrom = from.add(0.0, maxStepUp, 0.0);
+        if (maxStepUp > 0.05 && flatWanted > 1.0e-4 && flatMoved < flatWanted * 0.85) {
+            double baseY = Math.max(from.y, to.y);
+            Vec3 liftedFrom = new Vec3(from.x, baseY + maxStepUp, from.z);
             if (SceneCollision.isFreeAt(entity, liftedFrom)) {
-                Vec3 liftedTo = to.add(0.0, maxStepUp, 0.0);
+                Vec3 liftedTo = new Vec3(to.x, baseY + maxStepUp, to.z);
                 Vec3 liftedMoved = SceneCollision.resolveSlide(entity, liftedFrom, liftedTo);
                 double liftedFlat = Math.hypot(liftedMoved.x - from.x, liftedMoved.z - from.z);
-                if (liftedFlat > flatMoved + 0.01) {
+                if (liftedFlat > flatMoved + 1.0e-4) {
                     Vec3 dropped = SceneCollision.resolveSlide(
-                            entity, liftedMoved, new Vec3(liftedMoved.x, from.y, liftedMoved.z));
+                            entity, liftedMoved, new Vec3(liftedMoved.x, Math.min(from.y, to.y), liftedMoved.z));
                     if (dropped.y <= liftedMoved.y + EPSILON && SceneCollision.isFreeAt(entity, dropped)) {
                         return dropped;
                     }
-                    double ground = sampleGroundY(level, liftedMoved.x, from.y, liftedMoved.z, maxStepUp, maxStepDown);
+                    double ground = sampleGroundY(level, liftedMoved.x, baseY, liftedMoved.z, maxStepUp, maxStepDown);
                     if (!Double.isNaN(ground)) {
                         Vec3 snapped = new Vec3(liftedMoved.x, ground, liftedMoved.z);
                         if (SceneCollision.isFreeAt(entity, snapped)) {

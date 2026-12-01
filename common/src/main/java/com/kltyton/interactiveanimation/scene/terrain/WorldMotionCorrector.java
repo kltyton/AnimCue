@@ -52,22 +52,26 @@ public final class WorldMotionCorrector {
         Vec3 candidate = desiredTo;
         EnumSet<Adjustment> adjustments = EnumSet.noneOf(Adjustment.class);
 
-        // 1. VoxelShape-aware step-up / slab / stair traversal
+        // 1. VoxelShape-aware step-up / slab / stair traversal (preserving accumulated elevation on consecutive steps)
         if (policy.stepUpSlabsAndStairs()) {
+            Vec3 stepTarget = candidate.y < start.y - 1.0e-4
+                    ? new Vec3(candidate.x, start.y, candidate.z) : candidate;
             Vec3 stepped = SceneCollision.resolveStepAndSlide(
-                    entity, start, candidate, policy.maxStepUp(), policy.maxStepDown(), false);
-            if (stepped.y > candidate.y + 1.0e-4) {
+                    entity, start, stepTarget, policy.maxStepUp(), policy.maxStepDown(), true);
+            if (stepped.y > start.y + 1.0e-4) {
                 adjustments.add(Adjustment.VOXEL_STEP_UP);
             }
             VoxelShapeScanner.SurfaceSample support = VoxelShapeScanner.findSupportSurface(
                     level, stepped.x, stepped.y, stepped.z, policy.maxStepUp(), policy.maxStepDown());
-            if (support.hasSupport() && support.kind() != VoxelShapeScanner.SurfaceKind.PASSABLE
-                    && Math.abs(support.worldTopY() - stepped.y) <= policy.maxStepUp()
-                    && support.worldTopY() > stepped.y + 1.0e-4) {
-                Vec3 snapped = new Vec3(stepped.x, support.worldTopY(), stepped.z);
-                if (SceneCollision.isFreeAt(entity, snapped)) {
-                    stepped = snapped;
-                    adjustments.add(Adjustment.VOXEL_GROUND_SNAP);
+            if (support.hasSupport() && support.kind() != VoxelShapeScanner.SurfaceKind.PASSABLE) {
+                double deltaY = support.worldTopY() - stepped.y;
+                if ((deltaY > 1.0e-4 && deltaY <= policy.maxStepUp() + 1.0e-4)
+                        || (deltaY < -1.0e-4 && -deltaY <= policy.maxStepDown() + 1.0e-4)) {
+                    Vec3 snapped = new Vec3(stepped.x, support.worldTopY(), stepped.z);
+                    if (SceneCollision.isFreeAt(entity, snapped)) {
+                        stepped = snapped;
+                        adjustments.add(deltaY > 0.0 ? Adjustment.VOXEL_STEP_UP : Adjustment.VOXEL_GROUND_SNAP);
+                    }
                 }
             }
             candidate = stepped;

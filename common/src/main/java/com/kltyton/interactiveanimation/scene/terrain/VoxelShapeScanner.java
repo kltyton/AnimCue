@@ -96,6 +96,9 @@ public final class VoxelShapeScanner {
                 if (lx >= box.minX - 1.0e-4 && lx <= box.maxX + 1.0e-4
                         && lz >= box.minZ - 1.0e-4 && lz <= box.maxZ + 1.0e-4) {
                     double bottom = y + box.minY;
+                    double top = y + box.maxY;
+                    // Ignore step-height floor geometry (e.g., upper tread of a stair or slab <= 0.65 above feet).
+                    if (top <= footPos.y + 0.65) continue;
                     if (bottom >= footPos.y + 0.05 && bottom < lowestCeiling) {
                         lowestCeiling = bottom;
                     }

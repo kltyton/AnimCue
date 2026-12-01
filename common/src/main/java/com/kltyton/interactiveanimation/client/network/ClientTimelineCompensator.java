@@ -73,6 +73,11 @@ public final class ClientTimelineCompensator {
             this.initialized = true;
             return false;
         }
+        // When frozen (rate == 0.0, e.g. /tick freeze + /tick step 1), immediately reflect stepped timestamps.
+        if (this.playbackRate <= 1.0e-4) {
+            this.renderedSeconds = clampedTarget;
+            return false;
+        }
         double drift = targetSeconds - renderedSeconds;
         double dynamicSnap = SNAP_THRESHOLD_SECONDS + Math.min(0.15, smoothedJitterSeconds);
         if (Math.abs(drift) > dynamicSnap) {

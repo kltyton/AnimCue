@@ -217,16 +217,49 @@ public final class ClientScenes {
         ACTIVE.values().removeIf(ClientScene::closed);
         refreshBoneSubscriptions();
 
-        // A08/A09/C01-C03: Extract & atomically publish immutable RenderPoseSnapshots for lock-free rendering
+        // A08/A09/A16/C01-C03: Group all active scene layers per entity, compose deterministically, and publish immutable snapshots
         Map<Integer, RenderPoseSnapshot> extracted = ACTIVE.isEmpty() ? Map.of() : new HashMap<>();
         if (!ACTIVE.isEmpty()) {
             long nextRev = RenderSnapshotStore.revision() + 1L;
+            Map<Integer, List<EntityLayerEntry>> grouped = new HashMap<>();
             for (ClientScene scene : ACTIVE.values()) {
-                scene.extractSnapshots(extracted, nextRev);
+                scene.collectEntitySamples(grouped);
+            }
+            for (var entry : grouped.entrySet()) {
+                RenderPoseSnapshot composedSnapshot = composeRenderSnapshot(entry.getKey(), entry.getValue(), nextRev);
+                if (composedSnapshot != null) {
+                    extracted.put(entry.getKey(), composedSnapshot);
+                }
             }
         }
         RenderSnapshotStore.publish(extracted);
         SceneDiagnostics.recordClientTick(ACTIVE.size(), extracted.size(), System.nanoTime() - t0);
+    }
+
+    record EntityLayerEntry(ClientScene scene, ClientActor actor) {}
+
+    /** Composes all active scene layers for one entity into a single immutable {@link RenderPoseSnapshot}. */
+    static RenderPoseSnapshot composeRenderSnapshot(int entityId, List<EntityLayerEntry> entries, long revision) {
+        if (entries == null || entries.isEmpty()) return null;
+        entries.sort(java.util.Comparator.comparingInt(e -> e.scene().layer().layerOrder()));
+        List<PoseLayerCompositor.LayerSample> samples = new ArrayList<>(entries.size());
+        for (EntityLayerEntry entry : entries) {
+            samples.add(toLayerSample(entry.scene(), entry.actor()));
+        }
+        PoseLayerCompositor.ComposedPose composed = PoseLayerCompositor.compose(samples);
+        if (composed == null) return null;
+        EntityLayerEntry base = entries.get(0);
+        boolean anyPhysical = false;
+        for (EntityLayerEntry entry : entries) {
+            if (entry.actor().physical() && entry.scene().layer().mask().controlsRootMotion()) {
+                anyPhysical = true;
+                break;
+            }
+        }
+        return new RenderPoseSnapshot(
+                entityId, base.scene().sessionId(), base.actor().role(), anyPhysical,
+                composed.rootPose(), composed.rootWeight(), composed.boneWeight(),
+                composed.bones(), composed.bends(), composed.ikOverrides(), revision);
     }
 
     /** Lock-free, thread-safe read of the latest extracted render pose snapshot for {@code entityId} (A08/A09/C03). */
@@ -281,7 +314,11 @@ public final class ClientScenes {
                 multi.add(toLayerSample(scene, actor));
             }
         }
-        if (multi == null) return first;
+        if (first == null) return null;
+        if (multi == null) {
+            if (isDefaultBaseLayer(firstScene.layer())) return first;
+            multi = List.of(toLayerSample(firstScene, first));
+        }
 
         PoseLayerCompositor.ComposedPose composed = PoseLayerCompositor.compose(multi);
         if (composed == null) return first;
@@ -293,6 +330,18 @@ public final class ClientScenes {
         return new ClientActor(first.role(), first.visual(), first.bound(), first.physical(),
                 composed.rootPose(), first.seconds(), mergedTracks, first.missing(),
                 weights, composed.ikOverrides(), first.molangContext());
+    }
+
+    private static boolean isDefaultBaseLayer(com.kltyton.interactiveanimation.api.SceneLayer.Config layer) {
+        if (layer == null) return true;
+        var mask = layer.mask();
+        return layer.layerOrder() == 0
+                && layer.mode() == com.kltyton.interactiveanimation.api.SceneLayer.BlendMode.OVERRIDE
+                && Math.abs(layer.weight() - 1.0F) < 1.0e-5F
+                && !layer.additiveRoot()
+                && mask.allBonesByDefault()
+                && mask.excludedBones().isEmpty()
+                && mask.controlsRootMotion();
     }
 
     private static PoseLayerCompositor.LayerSample toLayerSample(ClientScene scene, ClientActor actor) {

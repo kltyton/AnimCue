@@ -23,7 +23,7 @@ public final class TickRateCompat {
     public static boolean isSteppingForward(Level level) {
         if (level == null) return false;
         TickRateManager mgr = level.tickRateManager();
-        return mgr != null && mgr.isSteppingForward();
+        return mgr != null && mgr.isFrozen() && (mgr.runsNormally() || mgr.isSteppingForward());
     }
 
     public static boolean isEntityFrozen(Level level, Entity entity) {
