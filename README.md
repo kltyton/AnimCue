@@ -28,6 +28,7 @@ Author multi-participant scenes on a shared timeline (including root displacemen
 
 | Minecraft | Fabric | NeoForge | Forge | Player Animation Layer |
 | --- | :---: | :---: | :---: | --- |
+| **26.3** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **26.2** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **26.1.2** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **1.21.1** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
@@ -46,7 +47,8 @@ Author multi-participant scenes on a shared timeline (including root displacemen
 - **Motion Warping, Dynamic Target Anchors, 6DoF Sockets & IK**: Dynamically adapt one authored scene to different target sizes, heights, bones, weapons, vehicles, and distances using live bone/socket/semantic anchors, multi-sync-point slope-aligned root warping (`HYBRID_APPROACH`, `SKEW_ADDITIVE`, `SCALE_ROOT_MOTION`, `DETOUR`), and multi-solver IK (`TWO_BONE`, `VIRTUAL_BEND_TWO_BONE`, `FABRIK`, `AIM`).
 - **Dynamic Scene Matching, State Machine (QTE), Dynamic Props & Zero-Latency Prediction**: Auto-select best-fit scenes by sector, distance, proportions, and 3D terrain (`SceneMatcher` + `TerrainSensor`); run looping states, QTE input windows, and interrupt stacks (`SceneStateMachine`); hot-swap roles and transfer virtual socket-attached props mid-scene (`SceneProp`); resolve conflicts via `ScenePriority` and wall-avoiding `SpatialPlacementSolver`; and combine Protocol v3 C2S/S2C networking with client prediction/rollback.
 - **Full MoLang Runtime & Ecosystem Bridges**: Built-in zero-dependency MoLang engine (degree-based Bedrock `math.*`, PAL `MochaMathExtensions` easings, 75+ standard `q.*` entity/world queries, `t.*`/`v.*`/`c.*`, `??`, `?:`, multi-statement `;` & `return`) usable everywhere—bone `position`/`rotation`/`scale`/`bend`, `interactive_animation:root`, `camera`, `ik.weight`, `timeline` scripts, `branches` & `state_machine` conditions, and `sound_effects`/`particle_effects` parameters (`volume`, `pitch`, `count`, `speed`, `offset`, `condition`, `pre_effect_script`)—plus zero-reflection soft bridges for GeckoLib 4/5, KBR, SBM v1/v2, and PAL (`MolangEvent` extensions) and a public `MolangRegistry` SPI.
-- **Broad Zero-Hard-Dependency Render & Ecosystem Compatibility**: Works natively with vanilla models, GeckoLib 4/5, SimpleBedrockModel (`SBM` v1 & v2 + `2.6.0+` client particles), Kltyton Bedrock Runtime (`KBR` addon entities & particles), `PAL` (`1.21.1`–`26.2`), and `PlayerAnimator + bendy-lib + PAL More Rotation` (`1.20.1`), plus zero-reflection combat/frame SPIs and optional soft bridges for Epic Fight, Better Combat, TaCZ, Valkyrien Skies 2, Create, and Superb Warfare.
+- **Broad Zero-Hard-Dependency Render & Ecosystem Compatibility**: Works natively with vanilla models, GeckoLib 4/5, SimpleBedrockModel (`SBM` v1 & v2 + `2.6.0+` client particles), Kltyton Bedrock Runtime (`KBR` addon entities & particles), `PAL` (`1.21.1`–`26.2`), and `PlayerAnimator + bendy-lib + PAL More Rotation` (`1.20.1`), plus zero-reflection combat/frame/external-pose SPIs (`CombatBridgeRegistry`, `WorldFrameRegistry`, `ExternalPoseBridgeRegistry`) and optional soft bridges for Epic Fight, Better Combat, TaCZ, Valkyrien Skies 2, Create, and Superb Warfare.
+- **Transactional Reliability, TickRate Sync & Lock-Free RenderState Snapshots (`0.4.1`)**: Atomic multi-participant transactions (`InteractiveScenes#tryPlay`), idempotent authoritative event ledger (`AuthoritativeEventLedger` + `SceneEvents`), per-viewer delta frame compression & finite-horizon server pose rewind (`ServerPoseHistory`), `/tick rate` / `/tick freeze` / `/tick step` & low-TPS clock adaptation (`TickRateClock`), late-joiner tracking sync, lock-free immutable `RenderPoseSnapshot`s (`RenderSnapshotStore`), VoxelShape/fluid-aware motion correction & mid-scene dynamic path/scene replanning (`WorldMotionCorrector`, `ScenePlanner`), bone-mask ownership & concurrent multi-scene layering (`BoneMask`, `SceneLayer`, `PoseLayerCompositor`), composite scene graphs (`SceneComposition`), live hot-reload migration (`InteractiveScenes#reload`), native `Display` entity & vanilla archetype rig driving, camera collision/occlusion avoidance & smooth post-scene recovery, plus unified `CoordinateSemantics`, `SceneId.CODEC`, `SceneDiagnostics`, and cross-version `SceneCapabilities`.
 
 ---
 
@@ -136,7 +138,7 @@ repositories {
 
 dependencies {
     // Replace <loader>-<mc> with your target, e.g. neoforge-1.21.1, fabric-1.21.1, forge-1.20.1, fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.0"
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.1"
 }
 ```
 

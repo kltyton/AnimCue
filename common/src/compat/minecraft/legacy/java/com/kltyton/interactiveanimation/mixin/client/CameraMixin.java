@@ -32,6 +32,11 @@ abstract class CameraMixin {
         var player = Minecraft.getInstance().player;
         if (player == null || entity != player) return;
         var camera = ClientScenes.camera(player, partialTick);
-        if (camera != null) setPosition(SceneCamera.apply(camera, player, rotation, forwards, up, left, position));
+        if (camera != null) {
+            setPosition(SceneCamera.apply(camera, player, rotation, forwards, up, left, position));
+        } else {
+            Vec3 recovered = SceneCamera.applyRecovery(position, rotation, forwards, up, left, partialTick);
+            if (recovered != position) setPosition(recovered);
+        }
     }
 }

@@ -18,6 +18,17 @@ public record BoneTrack(AnimationCurve position, AnimationCurve rotation, Animat
                         | (channels.has("scale") ? 4 : 0) | (channels.has("bend") ? 8 : 0));
     }
 
+    /** Creates a constant zero-allocation bone track from a pre-evaluated pose and optional bend vector. */
+    public static BoneTrack constant(Pose pose, Vec3 bend) {
+        Vec3 p = pose != null ? pose.position() : Vec3.ZERO;
+        Vec3 r = pose != null ? pose.rotation() : Vec3.ZERO;
+        Vec3 s = pose != null ? pose.scale() : UNIT_SCALE;
+        Vec3 b = bend != null ? bend : Vec3.ZERO;
+        int ch = 1 | 2 | 4 | (b.lengthSqr() > 1.0e-8 ? 8 : 0);
+        return new BoneTrack(AnimationCurve.read(null, p), AnimationCurve.read(null, r),
+                AnimationCurve.read(null, s), AnimationCurve.read(null, b), ch);
+    }
+
     public boolean hasPosition() { return (channels & 1) != 0; }
     public boolean hasRotation() { return (channels & 2) != 0; }
     public boolean hasScale() { return (channels & 4) != 0; }

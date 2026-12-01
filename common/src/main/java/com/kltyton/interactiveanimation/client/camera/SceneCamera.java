@@ -8,6 +8,8 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 public final class SceneCamera {
+    private static final CameraRecoveryBlender RECOVERY = new CameraRecoveryBlender();
+
     private SceneCamera() {}
 
     public static Vec3 apply(ClientScene.CameraPose camera, Entity player, Quaternionf rotation,
@@ -35,7 +37,28 @@ public final class SceneCamera {
         else if (!camera.physical()) targetPos = position.add(camera.pose().position().subtract(player.position()));
         else targetPos = position;
 
-        return w >= 0.9999F ? targetPos : position.lerp(targetPos, w);
+        Vec3 blendedPos = w >= 0.9999F ? targetPos : position.lerp(targetPos, w);
+        // A21: Prevent authored/offset scene cameras from clipping into solid walls or ceilings.
+        if (player != null && player.level() != null && blendedPos.distanceToSqr(position) > 1.0e-4) {
+            blendedPos = CameraCollisionSolver.resolve(player.level(), player, player.getEyePosition(), blendedPos);
+        }
+        RECOVERY.recordActive(blendedPos, rotation);
+        return blendedPos;
+    }
+
+    /** Smoothly blends the camera back to vanilla after an interactive scene ends or cancels (A21). */
+    public static Vec3 applyRecovery(Vec3 vanillaPos, Quaternionf rotation,
+                                     Vector3f forwards, Vector3f up, Vector3f left, float partialTick) {
+        return RECOVERY.applyRecoveryIfNeeded(vanillaPos, rotation, forwards, up, left,
+                Math.max(0.0F, Math.min(1.0F, partialTick)) * 0.05);
+    }
+
+    public static void tickRecovery(double deltaSeconds) {
+        RECOVERY.tick(deltaSeconds);
+    }
+
+    public static void resetRecovery() {
+        RECOVERY.reset();
     }
 
     private static float radians(double degrees) {

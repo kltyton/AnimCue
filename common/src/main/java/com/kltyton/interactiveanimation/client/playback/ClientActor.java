@@ -5,9 +5,9 @@ import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.mojang.logging.LogUtils;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -85,6 +85,6 @@ public record ClientActor(String role, Object visual, Entity bound, boolean phys
     }
 
     static Set<String> diagnostics() {
-        return new HashSet<>();
+        return ConcurrentHashMap.newKeySet();
     }
 }

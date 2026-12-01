@@ -1,10 +1,13 @@
 package com.kltyton.interactiveanimation.client.render;
 
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.api.compat.ExternalPoseBridgeRegistry;
 import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
+import com.kltyton.interactiveanimation.client.compat.ExternalPoseCollaborator;
 import com.kltyton.interactiveanimation.client.playback.ClientActor;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
+import com.kltyton.interactiveanimation.scene.entity.VanillaEntityRigAdapter;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -29,12 +32,14 @@ public final class ModelBones {
         if (actor.visual() instanceof Entity entity && PlayerPoseOwnership.nativeLayer(entity)) return () -> {};
 
         float boneWeight = actor.boneBlendWeight();
+        ExternalPoseBridgeRegistry.ExternalPose externalPose = (boneWeight < 0.9999F && actor.bound() != null)
+                ? ExternalPoseCollaborator.sample(actor.bound(), 0.0F) : null;
         Set<String> boneNames = new LinkedHashSet<>(actor.bones().keySet());
         boneNames.addAll(actor.ikOverrides().keySet());
 
         List<Runnable> restore = new ArrayList<>(boneNames.size());
         for (String name : boneNames) {
-            var part = lookup.apply(name);
+            var part = VanillaEntityRigAdapter.resolveBone(name, lookup);
             if (part == null) {
                 if (actor.bones().containsKey(name)) actor.missingBone(name);
                 continue;
@@ -63,6 +68,12 @@ public final class ModelBones {
 
             if (track != null) {
                 var pose = actor.sampleBone(name, track);
+                if (externalPose != null) {
+                    BoneTrack.Pose extBone = externalPose.bones().get(name);
+                    if (extBone != null) {
+                        pose = ExternalPoseCollaborator.blendWithExternal(extBone, pose, boneWeight);
+                    }
+                }
                 part.resetPose();
                 targetX = part.x + (float) pose.position().x;
                 targetY = part.y - (float) pose.position().y;

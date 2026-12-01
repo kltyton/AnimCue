@@ -8,7 +8,7 @@ version = "${mod_version}"
 displayName = "${mod_name}"
 authors = "${mod_authors}"
 description = "${mod_description}"
-logoFile = "assets/interactive_animation/icon.png"
+iconFile = "assets/interactive_animation/icon.png"
 
 [[dependencies.${mod_id}]]
 modId = "neoforge"

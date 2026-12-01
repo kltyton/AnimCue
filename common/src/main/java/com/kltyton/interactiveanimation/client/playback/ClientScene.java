@@ -10,6 +10,7 @@ import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
 import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneLayer;
 import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.api.SceneSocket;
@@ -18,6 +19,8 @@ import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.api.molang.MolangVariableStore;
 import com.kltyton.interactiveanimation.client.anchor.ClientAnchorResolver;
+import com.kltyton.interactiveanimation.client.render.RenderPoseSnapshot;
+import com.kltyton.interactiveanimation.scene.asset.SceneReloadMigrator;
 import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
 import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
 import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator;
@@ -177,7 +180,7 @@ public final class ClientScene implements SceneHandle {
             if (!accepted) return; // Ignore out-of-order / duplicate packet.
 
             double prevRendered = compensator.renderedSeconds();
-            boolean snapped = compensator.onAuthoritativeFrame(frame.seconds(), frame.approaching(),
+            boolean snapped = compensator.onAuthoritativeFrame(frame.sequence(), frame.seconds(), frame.approaching(),
                     frame.oneWayLatencyMs(), frame.playbackRate());
             if (snapped && current != null) {
                 for (Role role : roles.values()) {
@@ -810,9 +813,64 @@ public final class ClientScene implements SceneHandle {
     @Override public State state() { return state; }
     @Override public SceneId sceneId() { return definition.id(); }
     @Override public UUID sessionId() { return sessionId; }
+    @Override public SceneLayer.Config layer() { return options != null ? options.advanced().layer() : SceneLayer.Config.BASE; }
     @Override public void setVariable(String name, double value) { molangVars.set(name, value); }
     @Override public double getVariable(String name) { return molangVars.get(name); }
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
+
+    /** Hot-reload safe migration on client resource pack reload (A19). */
+    void migrateOnReload(Map<SceneId, SceneDefinition> updatedDefinitions) {
+        if (closed() || updatedDefinitions == null) return;
+        SceneDefinition updated = updatedDefinitions.get(definition.id());
+        SceneReloadMigrator.Plan plan = SceneReloadMigrator.plan(definition, updated, seconds());
+        if (!plan.canMigrateInPlace()) {
+            finish(State.CANCELLED);
+            return;
+        }
+        if (plan.compatibility() == SceneReloadMigrator.Compatibility.UNCHANGED) return;
+        this.definition = plan.targetDefinition();
+        this.marker = plan.migratedMarkerIndex();
+        this.effects.seek(this.definition, plan.migratedSeconds());
+        primaryBones.clear();
+        boolean nativePrimary = remote != null ? remote.nativePrimary() : subject.nativePlayback();
+        if (!nativePrimary) {
+            readBones(definition.primaryAnimation().getAsJsonObject("bones"), Map.of(), primaryBones, "primary");
+        }
+        for (var p : definition.participants()) {
+            Role role = roles.get(p.role());
+            if (role == null) continue;
+            role.bones.clear();
+            Map<String, String> mapping = initialBindings != null
+                    ? initialBindings.boneMappings().getOrDefault(p.role(), Map.of()) : Map.of();
+            p.bones().forEach((authoredName, track) -> {
+                String mapped = mapping.getOrDefault(authoredName, authoredName);
+                role.bones.putIfAbsent(mapped, track);
+            });
+        }
+    }
+
+    /** Extracts lock-free immutable {@link RenderPoseSnapshot} entries for every bound entity in this scene (A08/A09). */
+    void extractSnapshots(Map<Integer, RenderPoseSnapshot> out, long revision) {
+        if (closed() || current == null) return;
+        for (Role role : roles.values()) {
+            if (isRoleDetached(role)) continue;
+            Entity entity = role.entity();
+            if (entity == null) continue;
+            ClientActor sampled = role.actor(0.0F);
+            Map<String, BoneTrack.Pose> bonePoses = new LinkedHashMap<>(sampled.bones().size());
+            Map<String, Vec3> boneBends = new LinkedHashMap<>();
+            sampled.bones().forEach((boneName, track) -> {
+                bonePoses.put(boneName, sampled.sampleBone(boneName, track));
+                if (track.hasBend()) {
+                    boneBends.put(boneName, sampled.sampleBend(boneName, track));
+                }
+            });
+            out.put(entity.getId(), new RenderPoseSnapshot(
+                    entity.getId(), sessionId, sampled.role(), sampled.physical(),
+                    sampled.pose(), sampled.rootBlendWeight(), sampled.boneBlendWeight(),
+                    bonePoses, boneBends, sampled.ikOverrides(), revision));
+        }
+    }
 
     @Override
     public Object binding(String role) {

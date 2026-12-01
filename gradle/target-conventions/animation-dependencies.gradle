@@ -70,14 +70,14 @@ dependencies {
         add(runScope, "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}")
     }
     if (minecraft_version != '1.20.1') {
-        def palVersion = ['26.2': '1.2.9+mc.26.2', '26.1.2': '1.2.10+mc.26.1', '1.21.1': '1.1.6+mc.1.21.1'][minecraft_version]
+        def palVersion = ['26.3': '1.2.9+mc.26.3', '26.2': '1.2.9+mc.26.2', '26.1.2': '1.2.10+mc.26.1', '1.21.1': '1.1.6+mc.1.21.1'][minecraft_version]
         def loaderArtifact = loader == 'fabric' ? 'PlayerAnimationLibFabric' : 'PlayerAnimationLibNeo'
         add(compileScope, "com.zigythebird.playeranim:${loaderArtifact}:${palVersion}") { transitive = false }
         compileOnly("com.zigythebird.playeranim:PlayerAnimationLibCore:${palVersion}") { transitive = false }
         add(compileScope, "maven.modrinth:playeranimationlibrarymorerotation:1.2.1+mc${minecraft_version}-${loader}") { transitive = false }
         if (compatibilityRun) {
             // The release includes PAL Core and the renderer integration used by More Rotation.
-            def palRelease = ['26.2': 'HehiWi0E', '26.1.2': 'xzViDgSE',
+            def palRelease = ['26.3': '1.2.9+mc.26.3', '26.2': 'HehiWi0E', '26.1.2': 'xzViDgSE',
                     '1.21.1': loader == 'fabric' ? 'tDcfU8FO' : 'yjxtkvnD'][minecraft_version]
             add(runScope, "maven.modrinth:player-animation-library:${palRelease}") { transitive = false }
             add(runScope, "maven.modrinth:playeranimationlibrarymorerotation:1.2.1+mc${minecraft_version}-${loader}") { transitive = false }

@@ -30,6 +30,7 @@ if (minecraft.startsWith('26.')) {
     layers += [new File(commonRoot, 'src/compat/minecraft/modern'), new File(commonRoot, "src/compat/${loader}/modern")]
 }
 if (minecraft != '1.20.1') layers += [new File(commonRoot, 'src/compat/minecraft/registry_buffer'), new File(commonRoot, 'src/compat/minecraft/pal')]
+if (minecraft != '26.3') layers += new File(commonRoot, 'src/compat/minecraft/pre_26_3')
 if (!minecraft.startsWith('26.')) layers += new File(commonRoot, 'src/compat/minecraft/legacy')
 layers = layers.findAll { it.isDirectory() }
 def javaDirectories = layers.collect { new File(it, 'java') }.findAll { it.isDirectory() }

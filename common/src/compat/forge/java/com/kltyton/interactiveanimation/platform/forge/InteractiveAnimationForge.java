@@ -9,6 +9,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
@@ -62,5 +63,9 @@ public final class InteractiveAnimationForge {
         MinecraftForge.EVENT_BUS.addListener((ChunkEvent.Unload event) -> {
             if (event.getLevel() instanceof ServerLevel sl) ServerScenes.onChunkUnload(sl, event.getChunk().getPos());
         });
+        MinecraftForge.EVENT_BUS.addListener((PlayerEvent.StartTracking event) -> {
+            if (event.getEntity() instanceof ServerPlayer sp) ServerScenes.onEntityStartTracking(sp, event.getTarget());
+        });
+        MinecraftForge.EVENT_BUS.addListener((LivingDeathEvent event) -> ServerScenes.onEntityDeath(event.getEntity()));
     }
 }

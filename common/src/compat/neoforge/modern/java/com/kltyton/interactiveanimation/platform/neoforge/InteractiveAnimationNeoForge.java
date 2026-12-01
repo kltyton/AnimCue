@@ -11,6 +11,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -47,6 +48,10 @@ public final class InteractiveAnimationNeoForge {
         NeoForge.EVENT_BUS.addListener((ChunkEvent.Unload event) -> {
             if (event.getLevel() instanceof ServerLevel sl) ServerScenes.onChunkUnload(sl, event.getChunk().getPos());
         });
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.StartTracking event) -> {
+            if (event.getEntity() instanceof ServerPlayer sp) ServerScenes.onEntityStartTracking(sp, event.getTarget());
+        });
+        NeoForge.EVENT_BUS.addListener((LivingDeathEvent event) -> ServerScenes.onEntityDeath(event.getEntity()));
         if (FMLEnvironment.getDist().isClient()) InteractiveAnimationNeoClient.register(events);
     }
 

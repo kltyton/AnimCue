@@ -7,13 +7,18 @@ import com.kltyton.interactiveanimation.api.MotionWarp;
 import com.kltyton.interactiveanimation.api.PlaybackOptions;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
+import com.kltyton.interactiveanimation.api.SceneDiagnostics;
+import com.kltyton.interactiveanimation.api.SceneEvents;
 import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneLayer;
+import com.kltyton.interactiveanimation.api.ScenePlanner;
 import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.SceneStateMachine;
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.api.SceneTransaction;
 import com.kltyton.interactiveanimation.api.SocketRegistry;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
@@ -21,22 +26,33 @@ import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
 import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.api.molang.MolangVariableStore;
 import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
-import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneAssets;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
+import com.kltyton.interactiveanimation.scene.asset.SceneReloadMigrator;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.compat.TickRateCompat;
+import com.kltyton.interactiveanimation.scene.entity.DisplayEntityDriver;
+import com.kltyton.interactiveanimation.scene.event.AuthoritativeEventLedger;
+import com.kltyton.interactiveanimation.scene.frame.MovingFrameTracker;
 import com.kltyton.interactiveanimation.scene.fsm.SceneStateMachineRuntime;
+import com.kltyton.interactiveanimation.scene.layer.BoneOwnershipArbiter;
+import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
+import com.kltyton.interactiveanimation.scene.network.DeltaFrameCodec;
 import com.kltyton.interactiveanimation.scene.network.NetworkLatencyTracker;
 import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
+import com.kltyton.interactiveanimation.scene.network.ServerPoseHistory;
+import com.kltyton.interactiveanimation.scene.network.TickRateClock;
+import com.kltyton.interactiveanimation.scene.planning.DynamicPathReplanner;
+import com.kltyton.interactiveanimation.scene.planning.SceneReplanner;
 import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.recovery.SafePositionResolver;
 import com.kltyton.interactiveanimation.scene.recovery.SceneRecoveryGuard;
+import com.kltyton.interactiveanimation.scene.terrain.WorldMotionCorrector;
 import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
 import com.mojang.logging.LogUtils;
-import net.minecraft.world.entity.item.ItemEntity;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +61,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -52,6 +69,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -79,13 +97,24 @@ final class ServerScene implements SceneHandle {
     private final ScenePropManager propManager = new ScenePropManager();
     private final MolangVariableStore molangVars = new MolangVariableStore();
     private final List<Runnable> combatRestores = new ArrayList<>();
+
+    // 0.4.1 P0/P1 subsystems (A02, A03, A04, A05, A12, A13)
+    private final AuthoritativeEventLedger eventLedger = new AuthoritativeEventLedger(id);
+    private final DeltaFrameCodec deltaCodec = new DeltaFrameCodec();
+    private final ServerPoseHistory poseHistory = new ServerPoseHistory();
+    private final TickRateClock clock;
+    private final MovingFrameTracker movingFrameTracker = new MovingFrameTracker();
+    private final SceneReplanner replanner;
+
     private SceneStateMachineRuntime stateMachineRuntime;
     private SceneSubject.Frame relocatedOriginFrame;
     private WorldFrameRegistry.ReferenceFrame activeWorldFrame;
 
     private SceneDefinition definition;
     private ScenePacket.Start startPacket;
+    private ScenePacket.Frame lastBroadcastFrame;
     private long startTick;
+    private int transitionElapsedTicks;
     private double startOffsetSeconds;
     private State state = State.APPROACHING;
     private double seconds;
@@ -96,6 +125,7 @@ final class ServerScene implements SceneHandle {
     private boolean primaryStarted;
     private Runnable activePrimaryStop;
     private boolean finalFrame;
+    private boolean forceNextBroadcast;
     private ScenePacket.Branch pendingBranch;
 
     ServerScene(ServerLevel level, SceneSubject subject, SceneDefinition definition, Bindings bindings,
@@ -108,11 +138,15 @@ final class ServerScene implements SceneHandle {
         this.transport = transport;
         this.startTick = level.getGameTime();
         this.activePrimaryStop = subject.stop();
+        this.clock = new TickRateClock(options.advanced().clockMode(), 0.0);
+        this.replanner = options.advanced().planner().enabled()
+                ? new SceneReplanner(options.advanced().planner()) : null;
         this.dynamicAnchors.putAll(options.advanced().anchorProviders());
         this.bindings.putAll(bindings.resolve(definition));
         if (subject.entity() != null) {
             entities.add(subject.entity());
             this.activeWorldFrame = WorldFrameRegistry.resolve(level, subject.entity(), subject.entity().position());
+            this.movingFrameTracker.update(this.activeWorldFrame, 0.0);
         }
         SceneStateMachine.Definition smDef = options.advanced().stateMachineOverride() != null
                 ? options.advanced().stateMachineOverride() : definition.stateMachine();
@@ -163,6 +197,24 @@ final class ServerScene implements SceneHandle {
         return override != null ? override : def.blend();
     }
 
+    /** Side-effect-free preflight check used by transactional launch (A01) before preemption/lease acquisition. */
+    SceneTransaction.AbortReason preflightAlignment() {
+        for (Role role : roles.values()) {
+            if (!role.driven()) continue;
+            BoneTrack.Pose target = role.sample(0);
+            boolean warpedStart = role.hasStartWarp();
+            if (!warpedStart && subject.transitionTicks() == 0 && !options.snapWithoutTransition()
+                    && role.initial.position().distanceTo(target.position()) > options.alignmentTolerance()) {
+                return SceneTransaction.AbortReason.ALIGNMENT_FAILED;
+            }
+            if (!warpedStart && options.checkApproachPath() && subject.transitionTicks() == 0
+                    && !SceneCollision.canApproach(role.entity, role.entity.position(), target.position())) {
+                return SceneTransaction.AbortReason.PATH_BLOCKED;
+            }
+        }
+        return SceneTransaction.AbortReason.NONE;
+    }
+
     void start() {
         try {
             if (options.carrier() != null && !valid(options.carrier())) {
@@ -186,6 +238,8 @@ final class ServerScene implements SceneHandle {
                         for (Role role : roles.values()) {
                             role.motion.switchReference(() -> relocatedOriginFrame, role.participant.root(), 0.0);
                         }
+                        SceneEvents.emit(SceneEvents.Type.RELOCATED, this, level.getGameTime(), 0.0,
+                                relocated.origin().toString());
                     }
                 }
             }
@@ -221,6 +275,7 @@ final class ServerScene implements SceneHandle {
             }
             primaryStarted = true;
             subject.play().run();
+            SceneEvents.emit(SceneEvents.Type.STARTED, this, level.getGameTime(), 0.0, definition.id().toString());
             tick();
         } catch (RuntimeException error) {
             finish(State.CANCELLED, false);
@@ -232,7 +287,7 @@ final class ServerScene implements SceneHandle {
         if (closed()) return;
         if (finalFrame) {
             if (stateMachineRuntime != null) {
-                var ctx = new SceneBranch.Context(this, definition.id(), seconds, null);
+                var ctx = new SceneBranch.Context(this, definition.id(), seconds, null, sceneMolangContext());
                 var decision = stateMachineRuntime.onClipEnd(seconds, ctx, options.advanced().branchConditions());
                 if (applyStateMachineDecision(decision)) return;
             }
@@ -312,12 +367,14 @@ final class ServerScene implements SceneHandle {
             }
         }
         finish(State.CANCELLED, false);
+        SceneEvents.emit(SceneEvents.Type.RECOVERED, this, level.getGameTime(), seconds, reason.name());
         fireRecoveryEvent(reason, roleName, affected, restored, true);
     }
 
     private Vec3 detachRoleInternal(Role role, SceneRecovery.Reason reason, boolean allowSafeRestore) {
         role.detached = true;
         role.releaseControls();
+        forceNextBroadcast = true;
         Vec3 restored = null;
         if (allowSafeRestore && options.advanced().recoveryPolicy().restoreSafePosition()
                 && role.driven() && role.entity != null && reason != SceneRecovery.Reason.DEATH) {
@@ -354,12 +411,27 @@ final class ServerScene implements SceneHandle {
         if (closed()) return;
         viewers.remove(player);
         latencyTracker.remove(player.getUUID());
+        deltaCodec.resetViewer(player.getUUID());
         if (subject.entity() == player) {
             triggerRecovery(reason, null, player, reason == SceneRecovery.Reason.DISCONNECT);
             return;
         }
         for (Role role : roles.values()) {
             if (role.entity == player && !role.detached) {
+                handleRoleAnomaly(role, reason, options.advanced().recoveryPolicy());
+                return;
+            }
+        }
+    }
+
+    void handleEntityLifecycleEvent(Entity entity, SceneRecovery.Reason reason) {
+        if (closed() || entity == null) return;
+        if (subject.entity() == entity) {
+            triggerRecovery(reason, null, entity, reason != SceneRecovery.Reason.TELEPORT);
+            return;
+        }
+        for (Role role : roles.values()) {
+            if (role.entity == entity && !role.detached) {
                 handleRoleAnomaly(role, reason, options.advanced().recoveryPolicy());
                 return;
             }
@@ -380,15 +452,51 @@ final class ServerScene implements SceneHandle {
     }
 
     private void tickScene() {
-        long elapsed = Math.max(0, level.getGameTime() - startTick);
+        // A05: TickRate-aware clock progression
+        float tickRate = TickRateCompat.tickRate(level);
+        boolean frozen = TickRateCompat.isFrozen(level);
+        boolean stepping = TickRateCompat.isSteppingForward(level);
         int transition = branchDepth == 0 ? subject.transitionTicks() : 0;
-        boolean approaching = elapsed < transition;
-        double blend = approaching ? (double) elapsed / transition : 1.0;
-        seconds = Math.min(definition.length(), startOffsetSeconds + Math.max(0, elapsed - transition) / 20.0);
+
+        boolean approaching;
+        double blend;
+        double dtSeconds = 0.0;
+        if (transitionElapsedTicks < transition) {
+            approaching = true;
+            blend = transition == 0 ? 1.0 : (double) transitionElapsedTicks / transition;
+            if (!frozen || stepping || options.advanced().clockMode() == TickRateClock.Mode.GAME_TICK) {
+                transitionElapsedTicks++;
+            }
+            seconds = startOffsetSeconds;
+        } else {
+            approaching = false;
+            blend = 1.0;
+            if (sequence > 0) {
+                dtSeconds = clock.advance(tickRate, frozen, stepping, System.nanoTime());
+            } else {
+                clock.reset(startOffsetSeconds, System.nanoTime());
+                // Capture live effective rate for first frame
+                if (frozen && !stepping && options.advanced().clockMode() != TickRateClock.Mode.GAME_TICK) {
+                    clock.advance(tickRate, true, false, System.nanoTime());
+                }
+            }
+            seconds = Math.min(definition.length(), clock.elapsedSeconds());
+        }
+
+        // A13: Update moving reference frame tracker (vehicles, Create contraptions, VS2 ships)
+        if (subject.entity() != null) {
+            WorldFrameRegistry.ReferenceFrame sampledFrame = WorldFrameRegistry.resolve(
+                    level, subject.entity(), subject.entity().position());
+            this.activeWorldFrame = movingFrameTracker.update(sampledFrame, dtSeconds > 0.0 ? dtSeconds : 0.05);
+        }
 
         List<BoneTrack.Pose> poses = new ArrayList<>(roles.size());
         Map<String, Vec3> rolePositions = new LinkedHashMap<>(roles.size());
+        Map<String, BoneTrack.Pose> historySnapshot = new LinkedHashMap<>(roles.size());
         long detachedMask = 0L;
+        boolean anyPathBlocked = false;
+        boolean anyHazardAhead = false;
+        WorldMotionCorrector.Policy motionPolicy = options.advanced().worldMotion();
 
         for (Role role : roles.values()) {
             if (role.detached) {
@@ -398,6 +506,7 @@ final class ServerScene implements SceneHandle {
                         : role.initial;
                 poses.add(actual);
                 rolePositions.put(role.participant.role(), actual.position());
+                historySnapshot.put(role.participant.role(), actual);
                 continue;
             }
             BoneTrack.Pose target = role.sample(seconds);
@@ -414,21 +523,39 @@ final class ServerScene implements SceneHandle {
                 }
                 if (warpCol == MotionWarp.CollisionPolicy.ABORT_BLOCKED
                         && !SceneCollision.canApproach(role.entity, role.entity.position(), pose.position())) {
-                    finishAlignment(role, AlignmentResult.Status.BLOCKED, target.position());
-                    finish(State.CANCELLED, false);
-                    return;
+                    anyPathBlocked = true;
+                    if (replanner == null || !replanner.enabled()) {
+                        finishAlignment(role, AlignmentResult.Status.BLOCKED, target.position());
+                        finish(State.CANCELLED, false);
+                        return;
+                    }
                 }
                 if (warpCol == MotionWarp.CollisionPolicy.SLIDE) {
                     Vec3 slid = SceneCollision.resolveStepAndSlide(role.entity, role.entity.position(), pose.position(),
                             0.6, 0.75, options.advanced().groundSnap());
                     pose = new BoneTrack.Pose(slid, pose.rotation(), pose.scale());
                 } else if (warpCol == MotionWarp.CollisionPolicy.DETOUR) {
-                    Vec3 detoured = SceneCollision.resolveDetour(role.entity, role.entity.position(), pose.position(), 0.6);
-                    pose = new BoneTrack.Pose(detoured, pose.rotation(), pose.scale());
-                } else if (options.advanced().groundSnap()) {
+                    DynamicPathReplanner.PathResult detour = DynamicPathReplanner.solveStep(
+                            level, role.entity, role.entity.position(), pose.position(), 0.65, true);
+                    if (detour.blocked()) anyPathBlocked = true;
+                    pose = new BoneTrack.Pose(detour.nextPosition(), pose.rotation(), pose.scale());
+                } else if (options.advanced().groundSnap() && !motionPolicy.enabled()) {
                     Vec3 snapped = SceneCollision.resolveStepAndSlide(role.entity, role.entity.position(), pose.position(),
                             0.6, 0.75, true);
                     pose = new BoneTrack.Pose(snapped, pose.rotation(), pose.scale());
+                }
+                // A10/A11/A14: World-aware VoxelShape, ceiling, fluid, cliff, and bystander motion correction
+                if (motionPolicy.enabled()) {
+                    WorldMotionCorrector.Result corrected = WorldMotionCorrector.correctStep(
+                            level, role.entity, role.entity.position(), pose.position(), entities, motionPolicy);
+                    pose = new BoneTrack.Pose(corrected.adjustedPosition(), pose.rotation(), pose.scale());
+                    if (corrected.adjustments().contains(WorldMotionCorrector.Adjustment.HAZARD_AVOIDED)
+                            || corrected.adjustments().contains(WorldMotionCorrector.Adjustment.CLIFF_CLAMPED)) {
+                        anyHazardAhead = true;
+                    }
+                    if (corrected.adjustments().contains(WorldMotionCorrector.Adjustment.CEILING_CLAMPED)) {
+                        anyPathBlocked = true;
+                    }
                 }
                 move(role.entity, pose);
                 role.lastExpectedPos = role.entity.position();
@@ -443,14 +570,24 @@ final class ServerScene implements SceneHandle {
             }
             poses.add(pose);
             rolePositions.put(role.participant.role(), pose.position());
+            historySnapshot.put(role.participant.role(), pose);
         }
+
+        // A04: Record authoritative server pose history for finite-horizon latency rewind
+        poseHistory.record(level.getGameTime(), seconds, historySnapshot);
 
         if (!approaching) {
             state = State.PLAYING;
             while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= seconds) {
-                var event = definition.markers().get(marker++);
+                int idx = marker++;
+                var event = definition.markers().get(idx);
+                // A02: Authoritative idempotent marker execution
+                boolean claimed = eventLedger.tryClaim(AuthoritativeEventLedger.CueKind.MARKER, idx, event.seconds());
+                SceneDiagnostics.recordAuthoritativeEvent(claimed);
+                if (!claimed) continue;
                 executeTimelineMolang(event.instruction());
                 options.marker().accept(new PlaybackOptions.Marker(this, event.instruction(), event.seconds()));
+                SceneEvents.emit(SceneEvents.Type.MARKER_FIRED, this, level.getGameTime(), event.seconds(), event.instruction());
                 if (closed()) return;
                 if (stateMachineRuntime != null) {
                     var smCtx = new SceneBranch.Context(this, definition.id(), seconds, event.instruction(), sceneMolangContext());
@@ -465,18 +602,43 @@ final class ServerScene implements SceneHandle {
                     role -> {
                         Role value = roles.get(role);
                         return value == null || value.detached ? null : value.entity;
-                    }, this::closed, molangVars);
+                    }, this::closed, molangVars, eventLedger);
             if (closed()) return;
             if (stateMachineRuntime != null) {
                 var smCtx = new SceneBranch.Context(this, definition.id(), seconds, null, sceneMolangContext());
                 if (applyStateMachineDecision(stateMachineRuntime.tick(
-                        0.05, seconds, smCtx, options.advanced().branchConditions()))) return;
+                        dtSeconds > 0.0 ? dtSeconds : 0.05, seconds, smCtx, options.advanced().branchConditions()))) return;
             }
             if (tryWindowBranch()) return;
+            // A12: Mid-scene dynamic replanning if path blocked, hazard encountered, or better candidate emerges
+            if (replanner != null && replanner.enabled() && tryDynamicReplan(anyPathBlocked, anyHazardAhead)) return;
         }
 
-        publish(seconds, approaching, poses, detachedMask);
-        finalFrame = !approaching && seconds >= definition.length();
+        boolean isEnd = !approaching && seconds >= definition.length();
+        publish(seconds, approaching, poses, detachedMask, clock.effectivePlaybackRate(), isEnd || forceNextBroadcast);
+        forceNextBroadcast = false;
+        finalFrame = isEnd;
+    }
+
+    private boolean tryDynamicReplan(boolean pathBlocked, boolean hazardAhead) {
+        Entity actor = subject.entity();
+        Entity target = null;
+        for (Role r : roles.values()) {
+            if (!r.detached && r.entity != null && r.entity != actor) {
+                target = r.entity;
+                break;
+            }
+        }
+        if (actor == null || target == null) return false;
+        ScenePlanner.Decision decision = replanner.evaluate(
+                level, actor, target, definition.id(), seconds, pathBlocked, hazardAhead);
+        if (!decision.shouldSwitch() || decision.targetScene() == null) return false;
+        SceneEvents.emit(SceneEvents.Type.REPLANNED, this, level.getGameTime(), seconds,
+                decision.reason() + " -> " + decision.targetScene());
+        performBranch(decision.targetScene(), "replan:" + decision.reason(),
+                new SceneBranch.Transition(replanner.plan().crossfadeSeconds(), SceneBlend.Curve.SMOOTHSTEP,
+                        0.0, true, true, null, null));
+        return true;
     }
 
     private void executeTimelineMolang(String instruction) {
@@ -535,6 +697,7 @@ final class ServerScene implements SceneHandle {
         SceneDefinition nextDef = SceneAssets.server(targetId);
         SceneId prevId = definition.id();
         branchDepth++;
+        eventLedger.advanceEpoch();
 
         Map<String, Object> nextBindings = new LinkedHashMap<>();
         if (transition.inheritBindings()) {
@@ -586,15 +749,20 @@ final class ServerScene implements SceneHandle {
         }
 
         this.startTick = level.getGameTime();
+        this.transitionElapsedTicks = 0;
         this.startOffsetSeconds = Math.min(nextDef.length(), transition.startAtSeconds());
+        this.clock.reset(this.startOffsetSeconds, System.nanoTime());
         this.seconds = this.startOffsetSeconds;
         this.marker = 0;
         this.finalFrame = false;
         this.effects.reset();
+        this.deltaCodec.clear();
         this.startPacket = createStartPacket(nextDef, wire);
         this.pendingBranch = new ScenePacket.Branch(targetId, transition.blendSeconds(), transition.curve(),
                 subject.nativePlayback(), wire, effectiveBlend(nextDef));
+        this.forceNextBroadcast = true;
 
+        SceneEvents.emit(SceneEvents.Type.BRANCHED, this, level.getGameTime(), seconds, prevId + " -> " + targetId);
         try {
             options.advanced().branchHandler().accept(
                     new SceneBranch.Event(this, prevId, targetId, branchId, transition.blendSeconds()));
@@ -604,32 +772,131 @@ final class ServerScene implements SceneHandle {
         tickScene();
     }
 
-    private void publish(double frameSeconds, boolean approaching, List<BoneTrack.Pose> poses, long detachedMask) {
+    /** Safely migrates or aborts this active scene when server definitions reload (A19). */
+    void migrateOnReload(Map<SceneId, SceneDefinition> updatedDefinitions) {
+        if (closed()) return;
+        SceneDefinition updated = updatedDefinitions.get(definition.id());
+        SceneReloadMigrator.Plan plan = SceneReloadMigrator.plan(definition, updated, seconds);
+        if (!plan.canMigrateInPlace()) {
+            LOGGER.warn("Stopping active scene {} on reload: {}", definition.id(), plan.reason());
+            SceneDiagnostics.recordReloadOutcome(false);
+            finish(State.CANCELLED, false);
+            return;
+        }
+        if (plan.compatibility() == SceneReloadMigrator.Compatibility.UNCHANGED) {
+            return;
+        }
+        this.definition = plan.targetDefinition();
+        this.seconds = plan.migratedSeconds();
+        this.clock.reset(this.seconds, System.nanoTime());
+        this.marker = plan.migratedMarkerIndex();
+        this.effects.seek(this.definition, this.seconds);
+        this.finalFrame = plan.shouldFinishImmediately();
+
+        var oldRoles = new LinkedHashMap<>(roles);
+        this.roles.clear();
+        var wire = new ArrayList<ScenePacket.Role>(definition.participants().size());
+        int idx = 0;
+        for (var p : definition.participants()) {
+            Object instance = bindings.get(p.role());
+            Entity entity = instance instanceof Entity e ? e : null;
+            Role prev = oldRoles.get(p.role());
+            Role migrated = new Role(idx++, p, entity, prev);
+            roles.put(p.role(), migrated);
+            wire.add(new ScenePacket.Role(entity == null ? -1 : entity.getId(),
+                    instance instanceof ItemStack item ? item.copy() : null,
+                    instance instanceof BlockState block ? block : null,
+                    migrated.driven(), initialBindings.boneMappings().getOrDefault(p.role(), Map.of())));
+        }
+        this.startPacket = createStartPacket(definition, wire);
+        this.pendingBranch = new ScenePacket.Branch(definition.id(), 0.0, SceneBlend.Curve.LINEAR,
+                subject.nativePlayback(), wire, effectiveBlend(definition));
+        this.deltaCodec.clear();
+        this.forceNextBroadcast = true;
+        SceneDiagnostics.recordReloadOutcome(true);
+        SceneEvents.emit(SceneEvents.Type.MIGRATED, this, level.getGameTime(), seconds, plan.reason());
+    }
+
+    private void publish(double frameSeconds, boolean approaching, List<BoneTrack.Pose> poses,
+                         long detachedMask, float playbackRate, boolean forceAll) {
         sequence++;
         long gameTime = level.getGameTime();
         ScenePacket.Branch branchPayload = pendingBranch;
         pendingBranch = null;
+        List<BoneTrack.Pose> quantized = DeltaFrameCodec.quantize(poses);
 
-        viewers.removeIf(player -> !level.players().contains(player));
+        viewers.removeIf(player -> {
+            boolean gone = !level.players().contains(player);
+            if (gone) deltaCodec.resetViewer(player.getUUID());
+            return gone;
+        });
+
+        ScenePacket.Frame latestFrame = null;
         for (ServerPlayer player : level.players()) {
             if (!transport.available(player)) continue;
             boolean joined = viewers.add(player);
             short oneWayMs = latencyTracker.sampleOneWayMs(player);
-            var frame = new ScenePacket.Frame(frameSeconds, approaching, poses, sequence, gameTime,
-                    oneWayMs, 1.0F, detachedMask);
-            ScenePacket packet;
+            var frame = new ScenePacket.Frame(frameSeconds, approaching, quantized, sequence, gameTime,
+                    oneWayMs, playbackRate, detachedMask);
+            latestFrame = frame;
+
             if (joined) {
-                packet = new ScenePacket(id, startPacket, frame);
+                deltaCodec.shouldTransmit(player.getUUID(), frame, true);
+                sendFullLateJoinState(player, frame);
+                SceneDiagnostics.recordFrameSent();
             } else if (branchPayload != null) {
-                packet = ScenePacket.branch(id, branchPayload, frame);
+                deltaCodec.shouldTransmit(player.getUUID(), frame, true);
+                transport.send(player, ScenePacket.branch(id, branchPayload, frame));
+                SceneDiagnostics.recordFrameSent();
+            } else if (deltaCodec.shouldTransmit(player.getUUID(), frame, forceAll)) {
+                transport.send(player, new ScenePacket(id, null, frame));
+                SceneDiagnostics.recordFrameSent();
             } else {
-                packet = new ScenePacket(id, null, frame);
+                SceneDiagnostics.recordFrameSuppressed();
             }
-            transport.send(player, packet);
+        }
+        if (latestFrame != null) {
+            this.lastBroadcastFrame = latestFrame;
         }
     }
 
+    /** Sends complete initial scene state + active virtual props to a newly-tracking or late-joining viewer (A06). */
+    private void sendFullLateJoinState(ServerPlayer player, ScenePacket.Frame frame) {
+        transport.send(player, new ScenePacket(id, startPacket, frame));
+        if (!propManager.isEmpty()) {
+            for (ScenePropManager.ActiveProp prop : propManager.all()) {
+                SceneProp.Spec spec = prop.spec();
+                transport.send(player, ScenePacket.mutateProp(id, new ScenePacket.PropMutation(
+                        SceneProp.OpType.SPAWN, spec.id(), spec.item(), spec.block(),
+                        prop.attachRole(), prop.attachSocket(), spec.localOffsetPx(),
+                        spec.localRotationDeg(), spec.scale(), 0.0)));
+            }
+        }
+    }
+
+    /** Immediately synchronizes a late-joining viewer who just started tracking a participating entity (A06). */
+    void syncViewerNow(ServerPlayer player) {
+        if (closed() || player == null || !transport.available(player) || lastBroadcastFrame == null) return;
+        if (viewers.add(player)) {
+            short oneWayMs = latencyTracker.sampleOneWayMs(player);
+            var frame = new ScenePacket.Frame(lastBroadcastFrame.seconds(), lastBroadcastFrame.approaching(),
+                    lastBroadcastFrame.poses(), lastBroadcastFrame.sequence(), level.getGameTime(),
+                    oneWayMs, lastBroadcastFrame.playbackRate(), lastBroadcastFrame.detachedMask());
+            deltaCodec.shouldTransmit(player.getUUID(), frame, true);
+            sendFullLateJoinState(player, frame);
+            SceneDiagnostics.recordFrameSent();
+        }
+    }
+
+    boolean involvesEntity(Entity entity) {
+        return entity != null && entities.contains(entity);
+    }
+
     private static void move(Entity entity, BoneTrack.Pose pose) {
+        // A20: Drive Display entities (BlockDisplay/ItemDisplay/TextDisplay) with native Transformation!
+        if (DisplayEntityDriver.applyPose(entity, pose)) {
+            return;
+        }
         entity.setPos(pose.position());
         entity.setDeltaMovement(Vec3.ZERO);
         if (entity instanceof ServerPlayer player) {
@@ -695,6 +962,7 @@ final class ServerScene implements SceneHandle {
         }
         viewers.clear();
         latencyTracker.clear();
+        deltaCodec.clear();
         if (terminal == State.CANCELLED) {
             for (Role role : roles.values()) {
                 if (!role.driven() || role.detached) continue;
@@ -706,6 +974,8 @@ final class ServerScene implements SceneHandle {
                 if (!result.aligned()) deliverAlignment(role.participant.role());
             }
         }
+        SceneEvents.emit(terminal == State.FINISHED ? SceneEvents.Type.FINISHED : SceneEvents.Type.CANCELLED,
+                this, level.getGameTime(), seconds, definition.id().toString());
     }
 
     private MotionWarp.Target resolveWarpTarget(Role requester, String anchorId) {
@@ -739,6 +1009,12 @@ final class ServerScene implements SceneHandle {
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
     @Override public Object binding(String role) { return bindings.get(role); }
     @Override public void cancel() { finish(State.CANCELLED, false); }
+    @Override public SceneLayer.Config layer() { return options.advanced().layer(); }
+
+    @Override
+    public Optional<BoneTrack.Pose> sampleRewoundPose(String role, double rewindSeconds) {
+        return poseHistory.sampleRoleRewound(role, rewindSeconds);
+    }
 
     int priority() {
         return options.advanced().priority().priority();
@@ -746,6 +1022,7 @@ final class ServerScene implements SceneHandle {
 
     void preempt() {
         if (closed()) return;
+        SceneEvents.emit(SceneEvents.Type.PREEMPTED, this, level.getGameTime(), seconds, definition.id().toString());
         triggerRecovery(SceneRecovery.Reason.PREEMPTED, null, subject.entity(), true);
     }
 
@@ -770,16 +1047,21 @@ final class ServerScene implements SceneHandle {
         return switch (decision.action()) {
             case CONTINUE -> false;
             case LOOP_RESTART -> {
+                eventLedger.advanceEpoch();
                 this.startTick = level.getGameTime();
+                this.transitionElapsedTicks = 0;
                 this.startOffsetSeconds = 0.0;
+                this.clock.reset(0.0, System.nanoTime());
                 this.seconds = 0.0;
                 this.marker = 0;
                 this.finalFrame = false;
                 this.effects.reset();
+                this.forceNextBroadcast = true;
                 yield true;
             }
             case TRANSITION -> {
                 var target = decision.targetState();
+                SceneEvents.emit(SceneEvents.Type.STATE_CHANGED, this, level.getGameTime(), seconds, target.name());
                 var transition = new SceneBranch.Transition(decision.crossfadeSeconds(), decision.curve(),
                         decision.resumeSeconds(), true, true, null, null);
                 performBranch(target.scene(), "fsm:" + target.name(), transition);
@@ -805,9 +1087,11 @@ final class ServerScene implements SceneHandle {
         }
         bindings.put(name, newBinding);
         Role replaced = new Role(existing.index, existing.participant, nextEntity, null);
+        replaced.detached = false;
         replaced.acquireControls();
         if (nextEntity != null) combatRestores.add(CombatBridgeRegistry.suspendAll(nextEntity));
         roles.put(name, replaced);
+        forceNextBroadcast = true;
 
         var wireRole = new ScenePacket.Role(
                 nextEntity == null ? -1 : nextEntity.getId(),
@@ -819,6 +1103,12 @@ final class ServerScene implements SceneHandle {
         for (ServerPlayer viewer : viewers) {
             if (transport.available(viewer)) transport.send(viewer, packet);
         }
+        SceneEvents.emit(SceneEvents.Type.ROLE_MUTATED, this, level.getGameTime(), seconds, name);
+    }
+
+    @Override
+    public void addParticipant(String role, Object binding) {
+        replaceRole(role, binding);
     }
 
     @Override
@@ -832,6 +1122,7 @@ final class ServerScene implements SceneHandle {
         for (ServerPlayer viewer : viewers) {
             if (transport.available(viewer)) transport.send(viewer, packet);
         }
+        SceneEvents.emit(SceneEvents.Type.PROP_MUTATED, this, level.getGameTime(), seconds, "spawn:" + spec.id());
     }
 
     @Override
@@ -845,6 +1136,8 @@ final class ServerScene implements SceneHandle {
         for (ServerPlayer viewer : viewers) {
             if (transport.available(viewer)) transport.send(viewer, packet);
         }
+        SceneEvents.emit(SceneEvents.Type.PROP_MUTATED, this, level.getGameTime(), seconds,
+                "transfer:" + transfer.propId() + "->" + transfer.targetRole());
     }
 
     @Override
@@ -862,6 +1155,7 @@ final class ServerScene implements SceneHandle {
         for (ServerPlayer viewer : viewers) {
             if (transport.available(viewer)) transport.send(viewer, packet);
         }
+        SceneEvents.emit(SceneEvents.Type.PROP_MUTATED, this, level.getGameTime(), seconds, "release:" + propId);
     }
 
     @Override
@@ -954,8 +1248,12 @@ final class ServerScene implements SceneHandle {
         return role;
     }
 
+    /** A15/A16: Two scenes on the same entity only conflict if their BoneMask/SceneLayer configs conflict! */
     boolean conflicts(ServerScene other) {
-        return !closed() && other.entities.stream().anyMatch(entities::contains);
+        if (closed() || other == null || other.closed()) return false;
+        boolean sharesEntity = other.entities.stream().anyMatch(entities::contains);
+        if (!sharesEntity) return false;
+        return BoneOwnershipArbiter.conflicts(this.layer(), other.layer());
     }
 
     boolean closed() {
@@ -981,7 +1279,7 @@ final class ServerScene implements SceneHandle {
             this.entity = entity;
             this.carrier = previous != null ? previous.carrier : options.carrier();
             Supplier<SceneSubject.Frame> reference = carrier == null
-                    ? subject.frame()
+                    ? (relocatedOriginFrame != null ? () -> relocatedOriginFrame : subject.frame())
                     : () -> SceneSubject.Frame.of(carrier);
             this.motion = new RoleMotion(reference);
             this.initial = entity == null ? motion.sample(participant.root(), 0)
@@ -1003,7 +1301,7 @@ final class ServerScene implements SceneHandle {
 
         void acquireControls() {
             if (entity == null || !leases.isEmpty()) return;
-            boolean lock = driven() && options.lockDrivenMovement();
+            boolean lock = driven() && options.lockDrivenMovement() && layer().mask().controlsRootMotion();
             if (lock || options.lockAttack() || options.lockInteraction()) {
                 leases.add(AnimationControls.acquire(entity, new AnimationControls.Options(
                         lock && entity instanceof Mob,
@@ -1025,7 +1323,7 @@ final class ServerScene implements SceneHandle {
         }
 
         boolean driven() {
-            return entity != null && participant.root() != null;
+            return entity != null && participant.root() != null && layer().mask().controlsRootMotion();
         }
 
         boolean hasStartWarp() {

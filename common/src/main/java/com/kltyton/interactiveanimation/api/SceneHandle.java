@@ -1,6 +1,8 @@
 package com.kltyton.interactiveanimation.api;
 
+import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.world.entity.Entity;
 
@@ -74,5 +76,20 @@ public interface SceneHandle {
     /** Reads a MoLang {@code v.*} / {@code variable.*} value from this running scene's variable store. */
     default double getVariable(String name) {
         return 0.0;
+    }
+
+    /** Samples a latency-compensated historical server pose for {@code role} rewound by {@code rewindSeconds} (A04). */
+    default Optional<BoneTrack.Pose> sampleRewoundPose(String role, double rewindSeconds) {
+        return Optional.empty();
+    }
+
+    /** Dynamically binds a new participant into an existing or previously detached role mid-scene (A18). */
+    default void addParticipant(String role, Object binding) {
+        replaceRole(role, binding);
+    }
+
+    /** Returns the bone-mask and layering configuration active on this scene (A15/A16). */
+    default SceneLayer.Config layer() {
+        return SceneLayer.Config.BASE;
     }
 }

@@ -101,7 +101,7 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
                         float playbackRate, long detachedMask) {
         public Frame {
             poses = List.copyOf(poses);
-            if (!Float.isFinite(playbackRate) || playbackRate <= 0.0F) playbackRate = 1.0F;
+            if (!Float.isFinite(playbackRate) || playbackRate < 0.0F) playbackRate = 1.0F;
         }
 
         public Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses) {

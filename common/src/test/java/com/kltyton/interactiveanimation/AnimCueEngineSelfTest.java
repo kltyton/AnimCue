@@ -1,39 +1,61 @@
 package com.kltyton.interactiveanimation;
 
+import com.kltyton.interactiveanimation.api.BoneMask;
+import com.kltyton.interactiveanimation.api.CoordinateSemantics;
 import com.kltyton.interactiveanimation.api.IkConstraint;
 import com.kltyton.interactiveanimation.api.MotionWarp;
 import com.kltyton.interactiveanimation.api.PlaybackOptions;
 import com.kltyton.interactiveanimation.api.SceneBlend;
 import com.kltyton.interactiveanimation.api.SceneBranch;
+import com.kltyton.interactiveanimation.api.SceneCapabilities;
+import com.kltyton.interactiveanimation.api.SceneComposition;
+import com.kltyton.interactiveanimation.api.SceneDiagnostics;
+import com.kltyton.interactiveanimation.api.SceneEvents;
+import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
+import com.kltyton.interactiveanimation.api.SceneLayer;
 import com.kltyton.interactiveanimation.api.SceneMatcher;
+import com.kltyton.interactiveanimation.api.ScenePlanner;
 import com.kltyton.interactiveanimation.api.ScenePriority;
 import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.SceneStateMachine;
+import com.kltyton.interactiveanimation.api.SceneTransaction;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
+import com.kltyton.interactiveanimation.api.compat.ExternalPoseBridgeRegistry;
 import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
 import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.api.molang.MolangRegistry;
 import com.kltyton.interactiveanimation.api.molang.MolangVariableStore;
 import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
+import com.kltyton.interactiveanimation.client.camera.CameraCollisionSolver;
+import com.kltyton.interactiveanimation.client.camera.CameraRecoveryBlender;
+import com.kltyton.interactiveanimation.client.compat.ExternalPoseCollaborator;
 import com.kltyton.interactiveanimation.client.ik.ClientIkEvaluator;
 import com.kltyton.interactiveanimation.client.network.ClientPredictionManager;
 import com.kltyton.interactiveanimation.client.network.ClientTimelineCompensator;
 import com.kltyton.interactiveanimation.client.network.PoseErrorSmoother;
 import com.kltyton.interactiveanimation.client.network.PoseHistoryBuffer;
+import com.kltyton.interactiveanimation.client.render.RenderPoseSnapshot;
+import com.kltyton.interactiveanimation.client.render.RenderSnapshotStore;
 import com.kltyton.interactiveanimation.mixin.SceneMixinPlugin;
 import com.kltyton.interactiveanimation.scene.anchor.SemanticAnchorResolver;
-import com.kltyton.interactiveanimation.scene.compat.ecosystem.BetterCombatAttackTracker;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.ScalarCurve;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
 import com.kltyton.interactiveanimation.scene.asset.SceneReader;
+import com.kltyton.interactiveanimation.scene.asset.SceneReloadMigrator;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import com.kltyton.interactiveanimation.scene.blend.PoseSnapshot;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.compat.ecosystem.BetterCombatAttackTracker;
+import com.kltyton.interactiveanimation.scene.composition.CompositeSceneRuntime;
+import com.kltyton.interactiveanimation.scene.entity.DisplayEntityDriver;
+import com.kltyton.interactiveanimation.scene.entity.VanillaEntityRigAdapter;
+import com.kltyton.interactiveanimation.scene.event.AuthoritativeEventLedger;
+import com.kltyton.interactiveanimation.scene.frame.MovingFrameTracker;
 import com.kltyton.interactiveanimation.scene.fsm.SceneStateMachineRuntime;
 import com.kltyton.interactiveanimation.scene.ik.AimIkSolver;
 import com.kltyton.interactiveanimation.scene.ik.FabrikSolver;
@@ -41,28 +63,42 @@ import com.kltyton.interactiveanimation.scene.ik.IkMath;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.kltyton.interactiveanimation.scene.ik.TwoBoneIkSolver;
 import com.kltyton.interactiveanimation.scene.ik.VirtualBendLimbSolver;
+import com.kltyton.interactiveanimation.scene.layer.BoneOwnershipArbiter;
+import com.kltyton.interactiveanimation.scene.layer.PoseLayerCompositor;
 import com.kltyton.interactiveanimation.scene.molang.MolangExpression;
+import com.kltyton.interactiveanimation.scene.network.DeltaFrameCodec;
 import com.kltyton.interactiveanimation.scene.network.NetworkLatencyTracker;
 import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
+import com.kltyton.interactiveanimation.scene.network.ServerPoseHistory;
+import com.kltyton.interactiveanimation.scene.network.TickRateClock;
+import com.kltyton.interactiveanimation.scene.planning.DynamicPathReplanner;
+import com.kltyton.interactiveanimation.scene.planning.SceneReplanner;
 import com.kltyton.interactiveanimation.scene.playback.SpatialPlacementSolver;
 import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.recovery.SafePositionResolver;
 import com.kltyton.interactiveanimation.scene.recovery.SceneRecoveryGuard;
+import com.kltyton.interactiveanimation.scene.terrain.FluidEnvironmentSensor;
 import com.kltyton.interactiveanimation.scene.terrain.TerrainProfile;
+import com.kltyton.interactiveanimation.scene.terrain.WorldMotionCorrector;
 import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
+import com.mojang.math.Transformation;
+import com.mojang.serialization.JsonOps;
 import io.netty.buffer.Unpooled;
 import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 /**
  * Deterministic pure-Java verification suite covering all 7 new AnimCue subsystems
@@ -88,6 +124,12 @@ public final class AnimCueEngineSelfTest {
         testAdaptiveCombatSuiteExampleParsing();
         testMolangEngineMathVariablesAndSpi();
         testMolangInCurvesConditionsEffectsAndSceneReader();
+        testTransactionsLedgerEventsAndRewind();
+        testDeltaSyncTickRateClockAndRenderSnapshots();
+        testWorldMotionFluidReplannerAndMovingFrame();
+        testBoneMasksLayerCompositorAndSceneComposition();
+        testReloadMigrationDisplayVanillaRigCameraAndExternalPose();
+        testCommonEcosystemContractsAndPerfBudget();
         System.out.println("ALL_TESTS_PASSED count=" + passed);
     }
 
@@ -1102,6 +1144,423 @@ public final class AnimCueEngineSelfTest {
         assertNear(0.2, vfx.speed().evaluate(ctxAt05), 1e-5, "Particle speed 0.1*2 == 0.2");
         assertNear(1.0, vfx.offset().sample(0.5, ctxAt05).x, 1e-5, "Particle offset.x == 1.0");
         pass("MolangInCurvesConditionsEffectsAndSceneReader");
+    }
+
+    private static void testTransactionsLedgerEventsAndRewind() {
+        // A01: Transaction receipt invariants
+        UUID txId = UUID.randomUUID();
+        SceneId sid = new SceneId("test:tx.animation.json", "animation.tx.demo");
+        SceneTransaction.Receipt rolled = SceneTransaction.Receipt.rolledBack(
+                txId, sid, SceneTransaction.AbortReason.PRIORITY_REJECTED, "conflict", 100L);
+        assertTrue(!rolled.committed() && rolled.phase() == SceneTransaction.Phase.ROLLED_BACK
+                && rolled.abortReason() == SceneTransaction.AbortReason.PRIORITY_REJECTED, "Rollback receipt valid");
+
+        // A01/A02: SceneEvents bus isolation & ordering
+        List<SceneEvents.Type> seen = new ArrayList<>();
+        try (var sub1 = SceneEvents.subscribe(e -> { throw new RuntimeException("boom"); });
+             var sub2 = SceneEvents.subscribe(e -> seen.add(e.type()))) {
+            SceneEvents.emit(new SceneEvents.Event(SceneEvents.Type.TX_BEGIN, null, sid, 100L, 0.0, "begin", null));
+            SceneEvents.emit(new SceneEvents.Event(SceneEvents.Type.MARKER_FIRED, null, sid, 105L, 0.25, "hit", null));
+        }
+        assertTrue(seen.equals(List.of(SceneEvents.Type.TX_BEGIN, SceneEvents.Type.MARKER_FIRED)),
+                "SceneEvents isolates throwing listener and preserves order");
+
+        // A02: AuthoritativeEventLedger strict idempotency + epoch reset
+        AuthoritativeEventLedger ledger = new AuthoritativeEventLedger(UUID.randomUUID());
+        assertTrue(ledger.tryClaim(AuthoritativeEventLedger.CueKind.MARKER, 0, 0.25), "First marker claim succeeds");
+        assertTrue(!ledger.tryClaim(AuthoritativeEventLedger.CueKind.MARKER, 0, 0.25), "Duplicate marker claim blocked");
+        assertTrue(ledger.tryClaim(AuthoritativeEventLedger.CueKind.SOUND, 0, 0.25), "Different CueKind at same time allowed");
+        ledger.advanceEpoch();
+        assertTrue(ledger.tryClaim(AuthoritativeEventLedger.CueKind.MARKER, 0, 0.25), "New epoch permits re-claim");
+
+        // A04: ServerPoseHistory finite-horizon rewind & interpolation
+        ServerPoseHistory history = new ServerPoseHistory(20, 0.5);
+        history.record(100, 0.0, Map.of("actor", new BoneTrack.Pose(new Vec3(0, 0, 0), Vec3.ZERO, BoneTrack.UNIT_SCALE)));
+        history.record(110, 0.5, Map.of("actor", new BoneTrack.Pose(new Vec3(5, 0, 0), new Vec3(0, 90, 0), BoneTrack.UNIT_SCALE)));
+        history.record(120, 1.0, Map.of("actor", new BoneTrack.Pose(new Vec3(10, 0, 0), new Vec3(0, 180, 0), BoneTrack.UNIT_SCALE)));
+        BoneTrack.Pose rewound025 = history.sampleRoleRewound("actor", 0.25).orElseThrow();
+        assertNear(7.5, rewound025.position().x, 1e-4, "Rewind 0.25s interpolates x=7.5");
+        BoneTrack.Pose clampedRewind = history.sampleRoleRewound("actor", 3.0).orElseThrow();
+        assertNear(5.0, clampedRewind.position().x, 1e-4, "Excessive rewind clamped to maxRewindSeconds=0.5");
+        pass("TransactionsLedgerEventsAndRewind");
+    }
+
+    private static void testDeltaSyncTickRateClockAndRenderSnapshots() {
+        // A03: DeltaFrameCodec quantization, suppression, and heartbeat
+        DeltaFrameCodec codec = new DeltaFrameCodec(1.0e-5, 0.04, 1.0e-4, 3);
+        UUID viewer = UUID.randomUUID();
+        List<BoneTrack.Pose> base = DeltaFrameCodec.quantize(List.of(
+                new BoneTrack.Pose(new Vec3(1.0001, 2.0, 3.0), new Vec3(0, 45.0, 0), BoneTrack.UNIT_SCALE)));
+        ScenePacket.Frame f1 = new ScenePacket.Frame(0.05, false, base, 1, 100L, (short) 20, 1.0F, 0L);
+        ScenePacket.Frame f2 = new ScenePacket.Frame(0.10, false, base, 2, 101L, (short) 20, 1.0F, 0L);
+        ScenePacket.Frame f3 = new ScenePacket.Frame(0.15, false, base, 3, 102L, (short) 20, 1.0F, 0L);
+        ScenePacket.Frame f4 = new ScenePacket.Frame(0.20, false, base, 4, 103L, (short) 20, 1.0F, 0L);
+        ScenePacket.Frame f5 = new ScenePacket.Frame(0.25, false, base, 5, 104L, (short) 20, 1.0F, 0L);
+        assertTrue(codec.shouldTransmit(viewer, f1, false), "First frame always transmitted");
+        assertTrue(!codec.shouldTransmit(viewer, f2, false), "Identical pose frame 2 suppressed");
+        assertTrue(!codec.shouldTransmit(viewer, f3, false), "Identical pose frame 3 suppressed");
+        assertTrue(!codec.shouldTransmit(viewer, f4, false), "Identical pose frame 4 suppressed");
+        assertTrue(codec.shouldTransmit(viewer, f5, false), "Heartbeat transmits after maxSkipTicks");
+        ScenePacket.Frame frozenFrame = new ScenePacket.Frame(0.25, false, base, 6, 105L, (short) 20, 0.0F, 0L);
+        assertTrue(codec.shouldTransmit(viewer, frozenFrame, false), "PlaybackRate change (freeze) transmits immediately");
+
+        // A03/A05: ClientTimelineCompensator sequence guard & freeze support
+        ClientTimelineCompensator comp = new ClientTimelineCompensator(5.0, 1.0);
+        comp.onAuthoritativeFrame(10, 1.0, false, (short) 0, 1.0F);
+        assertTrue(comp.lastAcceptedSequence() == 10, "Accepted sequence 10");
+        comp.onAuthoritativeFrame(8, 0.2, false, (short) 0, 1.0F);
+        assertTrue(comp.lastAcceptedSequence() == 10, "Out-of-order sequence 8 rejected");
+        comp.onAuthoritativeFrame(11, 1.05, false, (short) 0, 0.0F);
+        comp.advanceTick(0.05);
+        assertNear(1.05, comp.renderedSeconds(), 1e-5, "Frozen rate=0.0 holds timeline steady");
+
+        // A05: TickRateClock freeze / step / rate scale / low-TPS bounded catchup
+        TickRateClock clock = new TickRateClock(TickRateClock.Mode.TICK_RATE_AWARE, 0.0);
+        assertNear(0.0, clock.advance(20.0F, true, false, 1_000_000_000L), 1e-6, "Frozen world pauses clock");
+        assertNear(0.0, clock.effectivePlaybackRate(), 1e-6, "Frozen effective rate is 0.0");
+        assertNear(0.05, clock.advance(20.0F, true, true, 1_050_000_000L), 1e-6, "/tick step advances 0.05s");
+        clock.advance(40.0F, false, false, 1_075_000_000L);
+        assertNear(2.0, clock.effectivePlaybackRate(), 1e-5, "/tick rate 40 sets effective rate 2.0");
+
+        TickRateClock lagClock = new TickRateClock(TickRateClock.Mode.LOW_TPS_COMPENSATED, 0.0);
+        lagClock.advance(20.0F, false, false, 0L);
+        double caughtUp = lagClock.advance(20.0F, false, false, 1_000_000_000L); // 1 second stall
+        assertNear(TickRateClock.MAX_LOW_TPS_STEP_SECONDS, caughtUp, 1e-6, "Low-TPS catchup bounded to MAX_LOW_TPS_STEP_SECONDS");
+
+        // A08/A09: RenderSnapshotStore lock-free atomic publish & concurrent reads
+        RenderSnapshotStore.clear();
+        RenderPoseSnapshot snap = new RenderPoseSnapshot(
+                77, UUID.randomUUID(), "attacker", true, BoneTrack.IDENTITY,
+                1.0F, 1.0F, Map.of("right_arm", BoneTrack.IDENTITY), Map.of("right_arm", new Vec3(0, 15, 0)),
+                Map.of(), 1L);
+        long rev = RenderSnapshotStore.publish(Map.of(77, snap));
+        assertTrue(rev >= 1L && RenderSnapshotStore.get(77) != null, "Snapshot published and readable");
+        assertNear(15.0, RenderSnapshotStore.get(77).bendDeg("right_arm").y, 1e-5, "Bend channel preserved in snapshot");
+        RenderSnapshotStore.clear();
+        pass("DeltaSyncTickRateClockAndRenderSnapshots");
+    }
+
+    private static void testWorldMotionFluidReplannerAndMovingFrame() {
+        // A10/A11/A14: WorldMotionCorrector pure checks (step-up, ceiling clamp, lava hazard, water buoyancy, cliff)
+        Vec3 from = new Vec3(0, 64.0, 0);
+        Vec3 desired = new Vec3(1, 64.0, 0);
+        var stepRes = WorldMotionCorrector.correctPure(from, desired, 1.8, 64.5, 3.0,
+                FluidEnvironmentSensor.FluidSample.DRY, WorldMotionCorrector.Policy.DEFAULT);
+        assertNear(64.5, stepRes.adjustedPosition().y, 1e-5, "VoxelShape slab steps up to 64.5");
+        assertTrue(stepRes.adjustments().contains(WorldMotionCorrector.Adjustment.VOXEL_STEP_UP), "VOXEL_STEP_UP flagged");
+
+        var ceilRes = WorldMotionCorrector.correctPure(from, desired, 1.8, 64.0, 1.2,
+                FluidEnvironmentSensor.FluidSample.DRY, WorldMotionCorrector.Policy.DEFAULT);
+        assertNear(0.0, ceilRes.adjustedPosition().x, 1e-5, "Low ceiling clamps movement back to start");
+        assertTrue(ceilRes.adjustments().contains(WorldMotionCorrector.Adjustment.CEILING_CLAMPED), "CEILING_CLAMPED flagged");
+
+        var lavaSample = new FluidEnvironmentSensor.FluidSample(FluidEnvironmentSensor.FluidKind.LAVA, 1.0, 65.0, false, true);
+        var lavaRes = WorldMotionCorrector.correctPure(from, desired, 1.8, 64.0, 3.0, lavaSample, WorldMotionCorrector.Policy.DEFAULT);
+        assertNear(0.0, lavaRes.adjustedPosition().x, 1e-5, "Lava hazard avoided");
+        assertTrue(lavaRes.adjustments().contains(WorldMotionCorrector.Adjustment.HAZARD_AVOIDED), "HAZARD_AVOIDED flagged");
+
+        var waterSample = new FluidEnvironmentSensor.FluidSample(FluidEnvironmentSensor.FluidKind.WATER, 1.5, 65.5, false, false);
+        var waterRes = WorldMotionCorrector.correctPure(from, desired, 1.8, 64.0, 3.0, waterSample, WorldMotionCorrector.Policy.DEFAULT);
+        assertTrue(waterRes.adjustments().contains(WorldMotionCorrector.Adjustment.FLUID_BUOYANCY), "Water buoyancy applied");
+        assertTrue(waterRes.adjustedPosition().y > 64.0, "Water buoyancy lifts entity toward surface");
+
+        var cliffRes = WorldMotionCorrector.correctPure(from, desired, 1.8, Double.NaN, 3.0,
+                FluidEnvironmentSensor.FluidSample.DRY, WorldMotionCorrector.Policy.STRICT_SAFE);
+        assertTrue(cliffRes.adjustments().contains(WorldMotionCorrector.Adjustment.CLIFF_CLAMPED), "Cliff drop clamped");
+
+        // A12: DynamicPathReplanner & SceneReplanner
+        var detour = DynamicPathReplanner.solvePure(Vec3.ZERO, new Vec3(0, 0, 2), p -> Math.abs(p.x) > 0.4);
+        assertTrue(detour.replanned() && !detour.blocked() && Math.abs(detour.lateralAngleDeg()) > 0.0,
+                "DynamicPathReplanner detours laterally around obstacle");
+
+        SceneId curId = new SceneId("test:replan.animation.json", "animation.base");
+        SceneId altId = new SceneId("test:replan.animation.json", "animation.wall_slam");
+        var candCur = SceneMatcher.Candidate.of(curId, SceneMatcher.Criteria.ANY);
+        var candAlt = SceneMatcher.Candidate.of(altId, SceneMatcher.Criteria.ANY);
+        ScenePlanner.Plan plan = new ScenePlanner.Plan(
+                List.of(candCur, candAlt),
+                0.2, 10.0, 0.15, 2, true, true);
+        SceneReplanner replanner = new SceneReplanner(plan);
+        var dec = replanner.decideFromRanking(curId, List.of(
+                new SceneMatcher.Result(candCur, 50.0, 0.0F, Set.of()),
+                new SceneMatcher.Result(candAlt, 45.0, 0.0F, Set.of())), true, false);
+        assertTrue(dec.shouldSwitch() && altId.equals(dec.targetScene())
+                && dec.reason() == ScenePlanner.ReplanReason.PATH_BLOCKED, "Replanner switches on PATH_BLOCKED");
+
+        // A13: MovingFrameTracker 6DoF angular velocity & graceful carrier-lost transfer
+        MovingFrameTracker tracker = new MovingFrameTracker();
+        var fA = new WorldFrameRegistry.ReferenceFrame("ship_1", new Vec3(10, 64, 0), new Quaternionf(), Vec3.ZERO, "vs2");
+        var fB = new WorldFrameRegistry.ReferenceFrame("ship_1", new Vec3(11, 64, 0),
+                new Quaternionf().rotationY((float) Math.toRadians(9.0)), Vec3.ZERO, "vs2");
+        tracker.update(fA, 0.05);
+        var derived = tracker.update(fB, 0.05);
+        assertNear(20.0, derived.linearVelocity().x, 1e-3, "Derived linear velocity = 1 block / 0.05s = 20 m/s");
+        assertTrue(derived.angularVelocityRadPerSec().length() > 1.0, "Derived non-zero angular velocity from ship yaw");
+        tracker.update(null, 0.05);
+        assertTrue(tracker.carrierLost() && tracker.isTransferring(), "Lost carrier triggers smooth transfer to world frame");
+        pass("WorldMotionFluidReplannerAndMovingFrame");
+    }
+
+    private static void testBoneMasksLayerCompositorAndSceneComposition() {
+        // A15: BoneMask disjointness & BoneOwnershipArbiter
+        assertTrue(!BoneMask.UPPER_BODY.overlaps(BoneMask.LOWER_BODY), "UPPER_BODY and LOWER_BODY are disjoint");
+        assertTrue(BoneMask.UPPER_BODY.overlaps(BoneMask.ARMS), "UPPER_BODY overlaps ARMS");
+        assertTrue(!BoneMask.ROOT_ONLY.overlaps(BoneMask.NO_ROOT), "ROOT_ONLY and NO_ROOT are disjoint");
+
+        BoneOwnershipArbiter arbiter = new BoneOwnershipArbiter();
+        UUID ent = UUID.randomUUID();
+        UUID s1 = UUID.randomUUID();
+        UUID s2 = UUID.randomUUID();
+        UUID s3 = UUID.randomUUID();
+        arbiter.acquire(ent, new BoneOwnershipArbiter.Claim(s1, 0,
+                new SceneLayer.Config(0, SceneLayer.BlendMode.OVERRIDE, BoneMask.LOWER_BODY, 1.0F, false)));
+        var upperEval = arbiter.evaluate(ent, new BoneOwnershipArbiter.Claim(s2, 0,
+                new SceneLayer.Config(1, SceneLayer.BlendMode.MASKED_BLEND, BoneMask.UPPER_BODY, 0.8F, false)));
+        assertTrue(upperEval.compatible(), "Disjoint upper-body layer coexists with lower-body layer");
+        var addEval = arbiter.evaluate(ent, new BoneOwnershipArbiter.Claim(s3, 0,
+                SceneLayer.Config.additiveOverlay(2, BoneMask.FULL, 0.5F)));
+        assertTrue(addEval.compatible(), "Additive overlay always coexists");
+        var fullConflict = arbiter.evaluate(ent, new BoneOwnershipArbiter.Claim(s3, 0, SceneLayer.Config.BASE));
+        assertTrue(!fullConflict.compatible(), "Full-body OVERRIDE conflicts with existing LOWER_BODY root claim");
+
+        // A16: PoseLayerCompositor (base OVERRIDE + upper MASKED_BLEND + additive recoil)
+        var baseLayer = new PoseLayerCompositor.LayerSample(
+                SceneLayer.Config.BASE,
+                new BoneTrack.Pose(new Vec3(1, 0, 0), Vec3.ZERO, BoneTrack.UNIT_SCALE),
+                1.0F, 1.0F,
+                Map.of("left_leg", new BoneTrack.Pose(Vec3.ZERO, new Vec3(30, 0, 0), BoneTrack.UNIT_SCALE),
+                        "right_arm", new BoneTrack.Pose(Vec3.ZERO, new Vec3(10, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of("right_arm", new Vec3(10, 0, 0)),
+                Map.of());
+        var upperLayer = new PoseLayerCompositor.LayerSample(
+                SceneLayer.Config.upperBodyOverlay(1, 0.5F),
+                BoneTrack.IDENTITY,
+                0.0F, 1.0F,
+                Map.of("right_arm", new BoneTrack.Pose(Vec3.ZERO, new Vec3(90, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of("right_arm", new Vec3(30, 0, 0)),
+                Map.of());
+        var additiveLayer = new PoseLayerCompositor.LayerSample(
+                SceneLayer.Config.additiveOverlay(2, BoneMask.RIGHT_ARM, 1.0F),
+                BoneTrack.IDENTITY,
+                0.0F, 1.0F,
+                Map.of("right_arm", new BoneTrack.Pose(Vec3.ZERO, new Vec3(5, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of("right_arm", new Vec3(4, 0, 0)),
+                Map.of());
+        var composed = PoseLayerCompositor.compose(List.of(additiveLayer, baseLayer, upperLayer));
+        assertNear(30.0, composed.bones().get("left_leg").rotation().x, 1e-4, "Lower leg preserved from base layer");
+        assertNear(55.0, composed.bones().get("right_arm").rotation().x, 1e-4,
+                "right_arm = lerp(10, 90, 0.5) + 5 = 55 deg");
+        assertNear(24.0, composed.bends().get("right_arm").x, 1e-4, "right_arm bend = lerp(10, 30, 0.5) + 4 = 24 deg");
+
+        // A17: CompositeSceneRuntime (SEQUENCE + NESTED parent/child cancel cascade)
+        SceneId stepA = new SceneId("test:comp.animation.json", "animation.a");
+        SceneId stepB = new SceneId("test:comp.animation.json", "animation.b");
+        AtomicInteger launchCount = new AtomicInteger();
+        List<FakeHandle> created = new ArrayList<>();
+        CompositeSceneRuntime seq = new CompositeSceneRuntime(
+                SceneComposition.sequence(stepA, stepB), null, null, PlaybackOptions.DEFAULT,
+                (subj, id, bind, opts) -> {
+                    launchCount.incrementAndGet();
+                    FakeHandle h = new FakeHandle(id);
+                    created.add(h);
+                    return h;
+                });
+        seq.start();
+        assertTrue(launchCount.get() == 1 && seq.status() == SceneComposition.Handle.Status.RUNNING, "Step 1 launched");
+        created.get(0).state = SceneHandle.State.FINISHED;
+        seq.tick(0.05);
+        assertTrue(launchCount.get() == 2 && seq.completedStepCount() == 1, "Step 2 launched after step 1 finished");
+        created.get(1).state = SceneHandle.State.FINISHED;
+        seq.tick(0.05);
+        assertTrue(seq.status() == SceneComposition.Handle.Status.FINISHED && seq.completedStepCount() == 2,
+                "Sequence finished cleanly");
+
+        List<FakeHandle> nestedHandles = new ArrayList<>();
+        CompositeSceneRuntime nested = new CompositeSceneRuntime(
+                SceneComposition.nested(
+                        SceneComposition.Step.of(stepA),
+                        List.of(SceneComposition.Step.layered("child", stepB, SceneLayer.Config.upperBodyOverlay(1, 1.0F), 0.1))),
+                null, null, PlaybackOptions.DEFAULT,
+                (subj, id, bind, opts) -> {
+                    FakeHandle h = new FakeHandle(id);
+                    nestedHandles.add(h);
+                    return h;
+                });
+        nested.start();
+        nested.tick(0.15);
+        assertTrue(nestedHandles.size() == 2, "Nested child launched after 0.1s delay");
+        nestedHandles.get(0).state = SceneHandle.State.FINISHED;
+        nested.tick(0.05);
+        assertTrue(nested.status() == SceneComposition.Handle.Status.FINISHED
+                && nestedHandles.get(1).state == SceneHandle.State.CANCELLED,
+                "Parent finish cascades cancellation to remaining child overlay");
+        pass("BoneMasksLayerCompositorAndSceneComposition");
+    }
+
+    private static void testReloadMigrationDisplayVanillaRigCameraAndExternalPose() {
+        // A19: SceneReloadMigrator
+        String jsonV1 = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": { "animation.reload.demo": { "animation_length": 2.0, "bones": {}, "timeline": { "0.5": "hit" } } },
+                  "interactive_animation:interactions": {
+                    "animation.reload.demo": {
+                      "participants": [ { "role": "actor", "type": "entity", "id": "minecraft:player", "bones": {} } ]
+                    }
+                  }
+                }""";
+        String jsonV2 = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": { "animation.reload.demo": { "animation_length": 3.0, "bones": {}, "timeline": { "0.5": "hit", "1.5": "end" } } },
+                  "interactive_animation:interactions": {
+                    "animation.reload.demo": {
+                      "participants": [ { "role": "actor", "type": "entity", "id": "minecraft:player", "bones": {} } ]
+                    }
+                  }
+                }""";
+        String jsonIncompatible = """
+                {
+                  "format_version": "1.8.0",
+                  "animations": { "animation.reload.demo": { "animation_length": 3.0, "bones": {} } },
+                  "interactive_animation:interactions": {
+                    "animation.reload.demo": {
+                      "participants": [
+                        { "role": "actor", "type": "entity", "id": "minecraft:player", "bones": {} },
+                        { "role": "target", "type": "entity", "id": "minecraft:zombie", "bones": {} }
+                      ]
+                    }
+                  }
+                }""";
+        SceneId rid = new SceneId("test:reload.animation.json", "animation.reload.demo");
+        SceneDefinition d1 = SceneReader.read(rid.file(), new StringReader(jsonV1)).get(rid);
+        SceneDefinition d2 = SceneReader.read(rid.file(), new StringReader(jsonV2)).get(rid);
+        SceneDefinition dBad = SceneReader.read(rid.file(), new StringReader(jsonIncompatible)).get(rid);
+
+        var migOk = SceneReloadMigrator.plan(d1, d2, 1.0);
+        assertTrue(migOk.compatibility() == SceneReloadMigrator.Compatibility.MIGRATABLE
+                && migOk.migratedMarkerIndex() == 1 && !migOk.shouldFinishImmediately(),
+                "Compatible hot-reload preserves elapsed time and advances marker index");
+        var migBad = SceneReloadMigrator.plan(d1, dBad, 1.0);
+        assertTrue(!migBad.canMigrateInPlace() && migBad.compatibility() == SceneReloadMigrator.Compatibility.INCOMPATIBLE,
+                "Role topology mismatch triggers safe abort");
+        assertTrue(!SceneReloadMigrator.plan(d1, null, 1.0).canMigrateInPlace(), "Removed definition aborts safely");
+
+        // A20: DisplayEntityDriver Transformation math + VanillaEntityRigAdapter
+        Transformation tr = DisplayEntityDriver.toTransformation(
+                new BoneTrack.Pose(new Vec3(1.0, 2.0, -0.5), new Vec3(0.0, 90.0, 0.0), new Vec3(2.0, 1.5, 0.5)));
+        Vector3f trPos = tr.getMatrix().getTranslation(new Vector3f());
+        Vector3f trScale = tr.getMatrix().getScale(new Vector3f());
+        Vector3f rotatedZ = tr.getMatrix().transformDirection(new Vector3f(0.0F, 0.0F, 1.0F));
+        assertNear(1.0, trPos.x(), 1e-4, "Display translation.x");
+        assertNear(2.0, trScale.x(), 1e-4, "Display scale.x");
+        assertNear(0.5, rotatedZ.x(), 1e-4, "Display 90 deg Y rotation maps +Z to +X (scaled by z=0.5)");
+        assertNear(0.0, rotatedZ.z(), 1e-4, "Display 90 deg Y rotation zeroes Z component");
+
+        Map<String, String> quadrupedRig = Map.of("body", "QUAD_BODY", "left_front_leg", "QUAD_FL");
+        assertTrue("QUAD_BODY".equals(VanillaEntityRigAdapter.resolveBone("torso", quadrupedRig::get)),
+                "VanillaEntityRigAdapter remaps torso -> body");
+        assertTrue("QUAD_FL".equals(VanillaEntityRigAdapter.resolveBone("left_arm", quadrupedRig::get)),
+                "VanillaEntityRigAdapter remaps left_arm -> left_front_leg for quadrupeds");
+
+        // A21: CameraCollisionSolver & CameraRecoveryBlender
+        Vec3 pulled = CameraCollisionSolver.resolveWithClipper(
+                new Vec3(0, 1.6, 0), new Vec3(0, 1.6, -4.0), 0.2, (a, b) -> 0.5);
+        assertNear(-1.8, pulled.z, 1e-4, "Camera pulled forward out of wall at z=-2.0 with 0.2 margin -> z=-1.8");
+        Vec3 clearCam = CameraCollisionSolver.resolveWithClipper(
+                new Vec3(0, 1.6, 0), new Vec3(0, 1.6, -4.0), 0.2, (a, b) -> 1.0);
+        assertNear(-4.0, clearCam.z, 1e-4, "Unobstructed camera remains at desired position");
+
+        CameraRecoveryBlender recovery = new CameraRecoveryBlender();
+        recovery.setDurationSeconds(0.2);
+        recovery.recordActive(new Vec3(0, 10, 0), new Quaternionf().rotationY((float) Math.toRadians(90)));
+        Quaternionf rot = new Quaternionf();
+        Vector3f fwd = new Vector3f(), up = new Vector3f(), left = new Vector3f();
+        Vec3 startRec = recovery.applyRecoveryIfNeeded(new Vec3(0, 0, 0), rot, fwd, up, left, 0.0);
+        assertNear(10.0, startRec.y, 1e-4, "Recovery starts at last scene camera position");
+        recovery.tick(0.1);
+        Vec3 midRec = recovery.applyRecoveryIfNeeded(new Vec3(0, 0, 0), rot, fwd, up, left, 0.0);
+        assertTrue(midRec.y > 0.5 && midRec.y < 9.5, "Recovery smoothly blends mid-way toward vanilla eye");
+        recovery.tick(0.15);
+        assertTrue(!recovery.isRecovering(), "Recovery completes cleanly");
+
+        // A22: ExternalPoseBridgeRegistry & ExternalPoseCollaborator
+        ExternalPoseBridgeRegistry.clear();
+        ExternalPoseBridgeRegistry.register("broken_mod", 100, (e, pt) -> { throw new RuntimeException("bad bridge"); });
+        ExternalPoseBridgeRegistry.register("kbr_lite", 50, (e, pt) -> new ExternalPoseBridgeRegistry.ExternalPose(
+                "kbr_lite", Map.of("right_arm", new BoneTrack.Pose(Vec3.ZERO, new Vec3(20, 0, 0), BoneTrack.UNIT_SCALE)),
+                Map.of("right_arm", new Vec3(0, 10, 0))));
+        var extBlended = ExternalPoseCollaborator.blendWithExternal(
+                new BoneTrack.Pose(Vec3.ZERO, new Vec3(20, 0, 0), BoneTrack.UNIT_SCALE),
+                new BoneTrack.Pose(Vec3.ZERO, new Vec3(60, 0, 0), BoneTrack.UNIT_SCALE), 0.5F);
+        assertNear(40.0, extBlended.rotation().x, 1e-4, "ExternalPoseCollaborator blends external & AnimCue pose");
+        var bendBlended = ExternalPoseCollaborator.blendBendWithExternal(new Vec3(0, 10, 0), new Vec3(0, 30, 0), 0.5F);
+        assertNear(20.0, bendBlended.y, 1e-4, "ExternalPoseCollaborator blends external & AnimCue bend");
+        ExternalPoseBridgeRegistry.clear();
+        pass("ReloadMigrationDisplayVanillaRigCameraAndExternalPose");
+    }
+
+    private static void testCommonEcosystemContractsAndPerfBudget() {
+        // C04: CoordinateSemantics
+        assertNear(1.0, CoordinateSemantics.pixelsToBlocks(new Vec3(16, 0, 0)).x, 1e-6, "16px == 1 block");
+        assertNear(1.0, CoordinateSemantics.entityYawForward(0.0).z, 1e-6, "yaw=0 faces +Z");
+        assertNear(-1.0, CoordinateSemantics.entityYawForward(90.0).x, 1e-6, "yaw=90 faces -X");
+        assertNear(-90.0, CoordinateSemantics.wrapDegrees(270.0), 1e-6, "wrapDegrees(270) == -90");
+
+        // C07: SceneId DataFixerUpper Codec round-trip
+        SceneId original = new SceneId("animcue:demo/combo.animation.json", "animation.demo.finisher");
+        var encoded = SceneId.CODEC.encodeStart(JsonOps.INSTANCE, original).result().orElseThrow();
+        SceneId decoded = SceneId.CODEC.parse(JsonOps.INSTANCE, encoded).result().orElseThrow();
+        assertTrue(original.equals(decoded), "SceneId.CODEC round-trips cleanly");
+        assertTrue(SceneId.CODEC.parse(JsonOps.INSTANCE, new com.google.gson.JsonPrimitive("invalid_no_hash")).result().isEmpty(),
+                "SceneId.CODEC rejects malformed string");
+
+        // C15: SceneDiagnostics counters
+        SceneDiagnostics.resetCounters();
+        SceneDiagnostics.recordFrameSent();
+        SceneDiagnostics.recordFrameSuppressed();
+        SceneDiagnostics.recordFrameSuppressed();
+        SceneDiagnostics.recordFrameSuppressed();
+        var diag = SceneDiagnostics.snapshot();
+        assertNear(0.75, diag.deltaSuppressionRatio(), 1e-5, "Delta suppression ratio 3/4 == 0.75");
+
+        // C16: SceneCapabilities cross-version discovery
+        SceneCapabilities.clear();
+        var customCap = SceneCapabilities.token("animcue:test_cap", String.class, Integer.class);
+        SceneCapabilities.register(customCap, "low", 10, (target, ctx) -> 1);
+        SceneCapabilities.register(customCap, "high", 50, (target, ctx) -> 42);
+        assertTrue(SceneCapabilities.query(customCap, "entity", "ctx").orElse(0) == 42, "Highest priority capability wins");
+        assertTrue(SceneCapabilities.query(SceneCapabilities.DIAGNOSTICS, null, null).isPresent(), "Built-in DIAGNOSTICS capability resolves");
+        SceneCapabilities.clear();
+
+        // C08: Performance regression budget (10,000 pose compositions + delta quantizations < 2000ms)
+        long t0 = System.nanoTime();
+        var layerA = new PoseLayerCompositor.LayerSample(SceneLayer.Config.BASE, BoneTrack.IDENTITY, 1.0F, 1.0F,
+                Map.of("head", BoneTrack.IDENTITY, "right_arm", BoneTrack.IDENTITY), Map.of(), Map.of());
+        var layerB = new PoseLayerCompositor.LayerSample(SceneLayer.Config.upperBodyOverlay(1, 0.5F), BoneTrack.IDENTITY, 0.0F, 1.0F,
+                Map.of("right_arm", BoneTrack.IDENTITY), Map.of(), Map.of());
+        List<PoseLayerCompositor.LayerSample> pair = List.of(layerA, layerB);
+        List<BoneTrack.Pose> poses = List.of(BoneTrack.IDENTITY, BoneTrack.IDENTITY);
+        for (int i = 0; i < 10_000; i++) {
+            PoseLayerCompositor.compose(pair);
+            DeltaFrameCodec.quantize(poses);
+        }
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertTrue(elapsedMs < 2000L, "10k compose+quantize exceeded perf budget: " + elapsedMs + "ms");
+        pass("CommonEcosystemContractsAndPerfBudget");
+    }
+
+    private static final class FakeHandle implements SceneHandle {
+        final SceneId id;
+        State state = State.PLAYING;
+        FakeHandle(SceneId id) { this.id = id; }
+        @Override public State state() { return state; }
+        @Override public SceneId sceneId() { return id; }
+        @Override public Map<String, com.kltyton.interactiveanimation.api.AlignmentResult> alignmentResults() { return Map.of(); }
+        @Override public Object binding(String role) { return null; }
+        @Override public void cancel() { this.state = State.CANCELLED; }
+        @Override public void useWorldCoordinates(String role) {}
+        @Override public void follow(String role, net.minecraft.world.entity.Entity carrier) {}
     }
 
     private static void pass(String name) {

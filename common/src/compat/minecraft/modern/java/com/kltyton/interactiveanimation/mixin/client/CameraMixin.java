@@ -32,7 +32,13 @@ abstract class CameraMixin {
                                                         CallbackInfo callback) {
         var player = Minecraft.getInstance().player;
         if (player == null || entity != player) return;
-        var camera = ClientScenes.camera(player, getCameraEntityPartialTicks(delta));
-        if (camera != null) setPosition(SceneCamera.apply(camera, player, rotation, forwards, up, left, position));
+        float partialTick = getCameraEntityPartialTicks(delta);
+        var camera = ClientScenes.camera(player, partialTick);
+        if (camera != null) {
+            setPosition(SceneCamera.apply(camera, player, rotation, forwards, up, left, position));
+        } else {
+            Vec3 recovered = SceneCamera.applyRecovery(position, rotation, forwards, up, left, partialTick);
+            if (recovered != position) setPosition(recovered);
+        }
     }
 }

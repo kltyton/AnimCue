@@ -10,7 +10,8 @@ public final class RootPose {
 
     public static void orient(PoseStack poses, ClientActor actor, float nativeYaw) {
         Vec3 angles = actor.pose().rotation();
-        poses.mulPose(new Quaternionf().rotationZYX(radians(angles.z), radians(nativeYaw - angles.y), radians(angles.x)));
+        Quaternionf rot = new Quaternionf().rotationZYX(radians(angles.z), radians(nativeYaw - angles.y), radians(angles.x));
+        PoseStackCompat.rotate(poses, rot);
         Vec3 scale = actor.pose().scale();
         poses.scale((float) scale.x, (float) scale.y, (float) scale.z);
     }

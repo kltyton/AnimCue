@@ -5,6 +5,7 @@
   "plugin": "com.kltyton.interactiveanimation.mixin.SceneMixinPlugin",
   "compatibilityLevel": "JAVA_17",
   "mixins": [
+    "DisplayEntityInvoker",
     "control.MobAiMixin",
     "control.PlayerAttackMixin",
     "control.ServerItemControlMixin",

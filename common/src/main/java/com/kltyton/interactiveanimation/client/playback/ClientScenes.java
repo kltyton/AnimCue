@@ -3,41 +3,57 @@ package com.kltyton.interactiveanimation.client.playback;
 import com.kltyton.interactiveanimation.api.AnimationControls;
 import com.kltyton.interactiveanimation.api.Bindings;
 import com.kltyton.interactiveanimation.api.PlaybackOptions;
+import com.kltyton.interactiveanimation.api.SceneDiagnostics;
 import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
 import com.kltyton.interactiveanimation.api.SceneSubject;
 import com.kltyton.interactiveanimation.client.anchor.BoneTransformCache;
+import com.kltyton.interactiveanimation.client.camera.SceneCamera;
 import com.kltyton.interactiveanimation.client.input.SceneInputReporter;
 import com.kltyton.interactiveanimation.client.network.ClientPredictionManager;
+import com.kltyton.interactiveanimation.client.render.RenderPoseSnapshot;
+import com.kltyton.interactiveanimation.client.render.RenderSnapshotStore;
+import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import com.kltyton.interactiveanimation.scene.asset.SceneAssets;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
+import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
+import com.kltyton.interactiveanimation.scene.layer.PoseLayerCompositor;
 import com.kltyton.interactiveanimation.scene.network.SceneClientPacket;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.mojang.logging.LogUtils;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
 public final class ClientScenes {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final Map<UUID, ClientScene> ACTIVE = new HashMap<>();
+    private static final Map<UUID, ClientScene> ACTIVE = new ConcurrentHashMap<>();
     private static final ClientPredictionManager PREDICTIONS = new ClientPredictionManager();
     private static volatile Map<SceneId, SceneDefinition> definitions = Map.of();
     private static ClientLevel world;
 
     private ClientScenes() {}
 
+    /** Reloads client animation assets and safely migrates any active scenes in place (A19/C06). */
     public static void reload(ResourceManager resources) {
-        definitions = SceneAssets.client(resources);
+        Map<SceneId, SceneDefinition> reloaded = SceneAssets.client(resources);
+        definitions = reloaded;
+        for (ClientScene scene : List.copyOf(ACTIVE.values())) {
+            scene.migrateOnReload(reloaded);
+        }
+        ACTIVE.values().removeIf(ClientScene::closed);
     }
 
     static SceneDefinition definition(SceneId id) {
@@ -182,8 +198,10 @@ public final class ClientScenes {
     }
 
     public static void tick(Minecraft client) {
+        long t0 = System.nanoTime();
         updateWorld(client);
         SceneInputReporter.tick();
+        SceneCamera.tickRecovery(0.05);
         BoneTransformCache.beginFrame();
         for (ClientPredictionManager.Entry expired : PREDICTIONS.tickAndCollectExpired()) {
             rollbackPrediction(expired);
@@ -198,6 +216,22 @@ public final class ClientScenes {
         }
         ACTIVE.values().removeIf(ClientScene::closed);
         refreshBoneSubscriptions();
+
+        // A08/A09/C01-C03: Extract & atomically publish immutable RenderPoseSnapshots for lock-free rendering
+        Map<Integer, RenderPoseSnapshot> extracted = ACTIVE.isEmpty() ? Map.of() : new HashMap<>();
+        if (!ACTIVE.isEmpty()) {
+            long nextRev = RenderSnapshotStore.revision() + 1L;
+            for (ClientScene scene : ACTIVE.values()) {
+                scene.extractSnapshots(extracted, nextRev);
+            }
+        }
+        RenderSnapshotStore.publish(extracted);
+        SceneDiagnostics.recordClientTick(ACTIVE.size(), extracted.size(), System.nanoTime() - t0);
+    }
+
+    /** Lock-free, thread-safe read of the latest extracted render pose snapshot for {@code entityId} (A08/A09/C03). */
+    public static RenderPoseSnapshot snapshot(int entityId) {
+        return RenderSnapshotStore.get(entityId);
     }
 
     private static void refreshBoneSubscriptions() {
@@ -217,18 +251,61 @@ public final class ClientScenes {
         var old = List.copyOf(ACTIVE.values());
         ACTIVE.clear();
         PREDICTIONS.clear();
+        RenderSnapshotStore.clear();
+        SceneCamera.resetRecovery();
         world = client.level;
         old.forEach(ClientScene::cancel);
         BoneTransformCache.clear();
         AnimationControls.purgeRemoved();
     }
 
+    /**
+     * Resolves the active {@link ClientActor} for {@code entity}. When multiple layered scenes
+     * concurrently animate the same entity, composes them cleanly via {@link PoseLayerCompositor} (A16).
+     */
     public static ClientActor actor(Entity entity, float partialTick) {
+        ClientActor first = null;
+        ClientScene firstScene = null;
+        List<PoseLayerCompositor.LayerSample> multi = null;
         for (var scene : ACTIVE.values()) {
             ClientActor actor = scene.actor(entity, partialTick);
-            if (actor != null) return actor;
+            if (actor == null) continue;
+            if (first == null) {
+                first = actor;
+                firstScene = scene;
+            } else {
+                if (multi == null) {
+                    multi = new ArrayList<>(4);
+                    multi.add(toLayerSample(firstScene, first));
+                }
+                multi.add(toLayerSample(scene, actor));
+            }
         }
-        return null;
+        if (multi == null) return first;
+
+        PoseLayerCompositor.ComposedPose composed = PoseLayerCompositor.compose(multi);
+        if (composed == null) return first;
+        Map<String, BoneTrack> mergedTracks = new LinkedHashMap<>(composed.bones().size());
+        composed.bones().forEach((bone, pose) ->
+                mergedTracks.put(bone, BoneTrack.constant(pose, composed.bends().get(bone))));
+        BlendEvaluator.Weights weights = new BlendEvaluator.Weights(
+                composed.rootWeight(), composed.boneWeight(), first.blend().camera(), 1.0F, null);
+        return new ClientActor(first.role(), first.visual(), first.bound(), first.physical(),
+                composed.rootPose(), first.seconds(), mergedTracks, first.missing(),
+                weights, composed.ikOverrides(), first.molangContext());
+    }
+
+    private static PoseLayerCompositor.LayerSample toLayerSample(ClientScene scene, ClientActor actor) {
+        Map<String, BoneTrack.Pose> bones = new LinkedHashMap<>(actor.bones().size());
+        Map<String, Vec3> bends = new LinkedHashMap<>();
+        actor.bones().forEach((bone, track) -> {
+            bones.put(bone, actor.sampleBone(bone, track));
+            if (track.hasBend()) {
+                bends.put(bone, actor.sampleBend(bone, track));
+            }
+        });
+        return new PoseLayerCompositor.LayerSample(scene.layer(), actor.pose(),
+                actor.rootBlendWeight(), actor.boneBlendWeight(), bones, bends, actor.ikOverrides());
     }
 
     public static Entity subjectFor(Entity participant, String role) {

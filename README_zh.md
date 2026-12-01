@@ -28,6 +28,7 @@
 
 | Minecraft 版本 | Fabric | NeoForge | Forge | 玩家动画层 |
 | --- | :---: | :---: | :---: | --- |
+| **26.3** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **26.2** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **26.1.2** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **1.21.1** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
@@ -46,7 +47,8 @@
 - **Motion Warping、动态目标锚点、6DoF 挂点与 IK 逆向运动学**：基于实时骨骼/6DoF 挂点（武器、载具、方块）与语义体型回退锚点、多同步点坡度对齐根运动修正（`HYBRID_APPROACH` / `SKEW_ADDITIVE` / `SCALE_ROOT_MOTION` / `DETOUR` 局部绕障）以及多求解器 IK（`TWO_BONE` / `VIRTUAL_BEND_TWO_BONE` / `FABRIK` / `AIM`），让同一套互动动画自动适配任意体型、身高、武器与载具。
 - **动态场景匹配、完整状态机（QTE）、动态道具与零延迟预测回滚**：按相对方位、距离、体型与三维地形（台阶/靠墙/悬崖/净空）自动匹配最优场景（`SceneMatcher` + `TerrainSensor`）；支持循环态、QTE 按键/连点/长按窗口与打断压栈恢复（`SceneStateMachine`）；支持运行中角色热替换与虚拟道具跨角色平滑交接（`SceneProp`）、跨场景优先级抢占（`ScenePriority`）、智能避墙对齐（`SpatialPlacementSolver`）以及 Protocol v3 双向网络与客户端零延迟预起播/回滚。
 - **完整 MoLang 引擎与四大生态桥接**：内置零依赖 MoLang 引擎（角度制 Bedrock `math.*`、PAL `MochaMathExtensions` 缓动、75+ 标准 `q.*` 实体/世界查询、`t.*`/`v.*`/`c.*`、`??`/`?:`、分号多语句与 `return`），全面支持骨骼 `position`/`rotation`/`scale`/`bend`、`interactive_animation:root`、`camera`、`ik.weight`、`timeline` 脚本、`branches`/`state_machine` 条件以及 `sound_effects`/`particle_effects` 参数（`volume`/`pitch`/`count`/`speed`/`offset`/`condition`/`pre_effect_script`）；并提供 GeckoLib 4/5、KBR、SBM v1/v2、PAL（含 `MolangEvent` 扩展）四套零反射软兼容桥与公开 `MolangRegistry` 扩展 SPI。
-- **零硬依赖多系统渲染与生态兼容**：自动适配原版实体与皮肤外层、GeckoLib 4/5、SimpleBedrockModel（`SBM` v1 & v2 与 `2.6.0+` 客户端粒子）、Kltyton Bedrock Runtime（`KBR`）、`PAL`（`1.21.1`–`26.2`）以及 `1.20.1` 的 `PlayerAnimator + bendy-lib + PAL More Rotation`，并提供零反射战斗/移动参考系 SPI 与 Epic Fight、Better Combat、TaCZ、Valkyrien Skies 2、Create、Superb Warfare 可选软兼容。
+- **零硬依赖多系统渲染与生态兼容**：自动适配原版实体与皮肤外层、GeckoLib 4/5、SimpleBedrockModel（`SBM` v1 & v2 与 `2.6.0+` 客户端粒子）、Kltyton Bedrock Runtime（`KBR`）、`PAL`（`1.21.1`–`26.2`）以及 `1.20.1` 的 `PlayerAnimator + bendy-lib + PAL More Rotation`，并提供零反射战斗/移动参考系/跨库最终姿态 SPI（`CombatBridgeRegistry` / `WorldFrameRegistry` / `ExternalPoseBridgeRegistry`）与 Epic Fight、Better Combat、TaCZ、Valkyrien Skies 2、Create、Superb Warfare 可选软兼容。
+- **事务可靠性、TickRate 同步与无锁渲染快照（`0.4.1`）**：支持原子化多参与者场景事务（`InteractiveScenes#tryPlay`）、幂等权威事件账本（`AuthoritativeEventLedger` + `SceneEvents`）、按观察者增量帧抑制与有限时间回溯（`ServerPoseHistory`）、`/tick rate` / `/tick freeze` / `/tick step` 与低 TPS 适配（`TickRateClock`）、实体追踪晚加入全量恢复、无锁不可变 `RenderPoseSnapshot` 抽取绘制分离（`RenderSnapshotStore`）、VoxelShape/流体感知运动修正与动态路径/场景重规划（`WorldMotionCorrector`、`ScenePlanner`）、骨骼级控制权与多场景分层叠加（`BoneMask`、`SceneLayer`、`PoseLayerCompositor`）、顺序/并行/嵌套场景组合（`SceneComposition`）、资源热重载安全迁移（`InteractiveScenes#reload`）、原版 `Display` 实体与多骨架别名适配、镜头防穿墙与平滑视角恢复，以及统一的 `CoordinateSemantics`、`SceneId.CODEC`、`SceneDiagnostics` 与跨版本 `SceneCapabilities`。
 
 ---
 
@@ -136,7 +138,7 @@ repositories {
 
 dependencies {
     // 将 <loader>-<mc> 替换为实际目标，例如 neoforge-1.21.1、fabric-1.21.1、forge-1.20.1、fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.0"
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.1"
 }
 ```
 

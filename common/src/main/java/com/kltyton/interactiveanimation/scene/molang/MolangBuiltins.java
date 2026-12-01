@@ -138,7 +138,7 @@ public final class MolangBuiltins {
             case "is_hurt" -> bool(living != null && living.hurtTime > 0);
             case "hurt_time" -> living != null ? living.hurtTime : 0.0;
             case "death_ticks" -> living != null ? living.deathTime : 0.0;
-            case "invulnerable_ticks" -> entity != null ? entity.invulnerableTime : 0.0;
+            case "invulnerable_ticks" -> com.kltyton.interactiveanimation.scene.compat.EntityStateCompat.invulnerableTime(entity);
             case "movement_speed" -> living != null ? living.getSpeed() : 0.0;
             case "scale" -> entity != null ? EntityMetricsCompat.entityScale(entity) : 1.0;
             case "armor_value" -> living != null ? living.getArmorValue() : 0.0;

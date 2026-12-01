@@ -5,9 +5,12 @@ import com.kltyton.interactiveanimation.scene.network.ScenePacket;
 import com.kltyton.interactiveanimation.scene.network.SceneTransport;
 import com.kltyton.interactiveanimation.scene.playback.ServerScenes;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -41,5 +44,8 @@ public final class InteractiveAnimationFabric implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPING.register(ServerScenes::shutdown);
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> ServerScenes.onPlayerDisconnect(handler.getPlayer()));
         ServerChunkEvents.CHUNK_UNLOAD.register((world, chunk) -> ServerScenes.onChunkUnload(world, chunk.getPos()));
+        EntityTrackingEvents.START_TRACKING.register((entity, player) -> ServerScenes.onEntityStartTracking(player, entity));
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> ServerScenes.onEntityDeath(entity));
+        ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> ServerScenes.onPlayerRespawn(newPlayer));
     }
 }

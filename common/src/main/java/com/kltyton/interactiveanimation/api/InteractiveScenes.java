@@ -17,12 +17,34 @@ public final class InteractiveScenes {
         SceneAssets.registerPackagedFile(resourceOwner, animationFile);
     }
 
+    /** Hot-reloads a previously registered packaged animation file and safely migrates active scenes (A19). */
+    public static void reload(Class<?> resourceOwner, String animationFile) {
+        SceneAssets.reloadPackagedFile(resourceOwner, animationFile);
+    }
+
     public static SceneHandle play(SceneSubject subject, SceneId scene, Object... participants) {
         return play(subject, scene, Bindings.ordered(participants), PlaybackOptions.DEFAULT);
     }
 
     public static SceneHandle play(SceneSubject subject, SceneId scene, Bindings bindings, PlaybackOptions options) {
         return ServerScenes.play(subject, scene, bindings, options);
+    }
+
+    /**
+     * Atomically validates, reserves, preempts if allowed, and launches a server scene (A01).
+     * Never leaks leases or disrupts existing scenes on failure; returns an explicit {@link SceneTransaction.Receipt}.
+     */
+    public static SceneTransaction.Receipt tryPlay(SceneSubject subject, SceneId scene, Bindings bindings,
+                                                   PlaybackOptions options) {
+        return ServerScenes.playTransactional(subject, scene, bindings, options);
+    }
+
+    /**
+     * Launches a composite multi-scene graph (sequence, parallel layered scenes, or nested parent/child) (A17).
+     */
+    public static SceneComposition.Handle playComposite(SceneSubject subject, SceneComposition.Plan plan,
+                                                        Bindings bindings, PlaybackOptions options) {
+        return ServerScenes.playComposite(subject, plan, bindings, options);
     }
 
     /**
@@ -43,5 +65,10 @@ public final class InteractiveScenes {
     /** Explicitly rejects a client-side predicted scene so the client smoothly rolls back. */
     public static void rejectPrediction(ServerPlayer player, UUID predictionId) {
         ServerScenes.rejectPrediction(player, predictionId);
+    }
+
+    /** Returns an immutable snapshot of live performance and reliability metrics (C15). */
+    public static SceneDiagnostics.Snapshot diagnostics() {
+        return SceneDiagnostics.snapshot();
     }
 }

@@ -3,6 +3,7 @@ package com.kltyton.interactiveanimation.scene.compat.ecosystem;
 import com.kltyton.interactiveanimation.api.SocketRegistry;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
 import com.kltyton.interactiveanimation.client.compat.ecosystem.BetterCombatClientBridge;
+import com.kltyton.interactiveanimation.scene.compat.EntityStateCompat;
 import net.bettercombat.api.WeaponAttributes;
 import net.bettercombat.logic.WeaponRegistry;
 import net.minecraft.world.entity.Entity;
@@ -30,7 +31,7 @@ final class BetterCombatSoftBridge {
                     String category = "melee";
                     if (entity instanceof LivingEntity living) {
                         boolean clientSide = entity.level().isClientSide();
-                        attacking = living.swinging
+                        attacking = EntityStateCompat.isSwinging(living)
                                 || (clientSide
                                         ? BetterCombatClientBridge.isLocalAttacking(entity)
                                         : BetterCombatAttackTracker.isServerAttacking(entity));
