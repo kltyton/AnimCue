@@ -162,6 +162,17 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 | `ik(String role, IkConstraint.Spec)` | 以代码方式为指定角色追加 Two-Bone / Aim / FABRIK 逆向运动学约束。 |
 | `branchCondition(String key, Predicate<SceneBranch.Context>)` / `onBranch(...)` / `branchSubject(...)` | 注册声明式分支条件、分支回调与主控制器联动切换器。 |
 | `latencyCompensation(double scale)` | 调整多人联机网络延迟补偿比例（默认 `1.0`，允许 `[0.0, 1.5]`）。 |
+| `layer(SceneLayer.Config)` | 配置骨骼级控制权遮罩（`BoneMask`）与多场景联机分层叠加模式（`OVERRIDE` / `MASKED_BLEND` / `ADDITIVE`）（`0.4.1+`）。 |
+| `worldMotion(WorldMotionCorrector.Policy)` | 开启 VoxelShape 连续台阶/半砖抬升、低顶净空限制、岩浆避险、水中浮力、悬崖防跌落与旁观实体推开（`0.4.1+`）。 |
+| `clockMode(TickRateClock.Mode)` | 选择 `GAME_TICK`、`TICK_RATE_AWARE`（适配 `/tick rate`、`/tick freeze`、`/tick step`）或 `LOW_TPS_COMPENSATED` 时钟模式（`0.4.1+`）。 |
+| `planner(ScenePlanner.Plan)` | 开启运行中动态避障绕行与候选场景自动重规划（`0.4.1+`）。 |
+
+### `0.4.1` 事务可靠性、组合与生态协作 API
+
+- **原子事务与权威事件**：`InteractiveScenes.tryPlay(...)` 返回 `SceneTransaction.Receipt`（失败零租赁泄漏回滚）；`SceneEvents.subscribe(...)` 订阅有序生命周期与幂等关键帧事件（`AuthoritativeEventLedger`）。
+- **历史回溯与动态参与者**：`SceneHandle.sampleRewoundPose(role, rewindSeconds)` 进行有限时间窗口回溯；`SceneHandle.addParticipant(role, binding)` 支持运行中动态加入/恢复参与者。
+- **场景组合与热重载迁移**：`InteractiveScenes.playComposite(...)` 执行 `SceneComposition` 顺序/并行/嵌套组合；`InteractiveScenes.reload(owner, file)` 在线迁移兼容运行中场景。
+- **无锁渲染快照、诊断与跨版本 Capability**：`ClientScenes.snapshot(entityId)` 无锁读取已合成的不可变 `RenderPoseSnapshot`；`InteractiveScenes.diagnostics()` 返回性能指标；`SceneCapabilities` 与 `ExternalPoseBridgeRegistry` 提供零反射跨库 SPI。
 
 ---
 

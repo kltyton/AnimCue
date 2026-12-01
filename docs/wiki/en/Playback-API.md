@@ -161,6 +161,17 @@ Returned by `InteractiveScenes.play(...)` and `ClientScenes.playLocal(...)`:
 | `warp(String role, MotionWarp.Window)` / `ik(String role, IkConstraint.Spec)` | Adds programmatic Motion Warping windows or IK constraints for a role. |
 | `branchCondition(String key, Predicate<SceneBranch.Context>)` / `onBranch(...)` / `branchSubject(...)` | Registers declarative branch predicates, branch listeners, and native primary controller switchers. |
 | `latencyCompensation(double scale)` | Tunes multiplayer RTT latency compensation scale (default `1.0`, range `[0.0, 1.5]`). |
+| `layer(SceneLayer.Config)` | Configures bone-level ownership (`BoneMask`) and concurrent multi-scene composition (`OVERRIDE`, `MASKED_BLEND`, `ADDITIVE`) synced over the network (`0.4.1+`). |
+| `worldMotion(WorldMotionCorrector.Policy)` | Enables VoxelShape consecutive stair/slab step-up, ceiling clearance clamping, lava hazard avoidance, water buoyancy, cliff-drop protection, and bystander push-out (`0.4.1+`). |
+| `clockMode(TickRateClock.Mode)` | Selects `GAME_TICK`, `TICK_RATE_AWARE` (`/tick rate`, `/tick freeze`, `/tick step`), or `LOW_TPS_COMPENSATED` playback timing (`0.4.1+`). |
+| `planner(ScenePlanner.Plan)` | Enables mid-scene obstacle/hazard path detouring and automatic candidate scene replanning (`0.4.1+`). |
+
+### `0.4.1` Reliability, Composition & Ecosystem APIs
+
+- **Atomic Transactions & Authoritative Events**: `InteractiveScenes.tryPlay(...)` returns a `SceneTransaction.Receipt` with zero leaked leases on rollback; `SceneEvents.subscribe(...)` observes ordered server lifecycle and idempotent keyframe events (`AuthoritativeEventLedger`).
+- **Pose Rewind & Dynamic Participants**: `SceneHandle.sampleRewoundPose(role, rewindSeconds)` queries finite-horizon server history; `SceneHandle.addParticipant(role, binding)` binds/reattaches participants mid-scene.
+- **Composite Scenes & Hot Reload**: `InteractiveScenes.playComposite(...)` runs `SceneComposition.sequence(...)`, `parallel(...)`, or `nested(...)` graphs; `InteractiveScenes.reload(owner, file)` migrates compatible running scenes live.
+- **Lock-Free Render Snapshots, Diagnostics & Capabilities**: `ClientScenes.snapshot(entityId)` reads composed immutable `RenderPoseSnapshot`s; `InteractiveScenes.diagnostics()` reports runtime metrics; `SceneCapabilities` & `ExternalPoseBridgeRegistry` provide zero-reflection cross-library SPIs.
 
 ---
 

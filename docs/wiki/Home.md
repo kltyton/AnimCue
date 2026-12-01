@@ -17,11 +17,12 @@ Welcome to the official documentation for **AnimCue** (`interactive_animation`),
 5. **[Example Projects & Reference Assets](en/Examples.md)**
    Ready-to-open Blockbench `.bbmodel` projects and exported `.animation.json` examples under `examples/` (excluded from library `.jar` artifacts), authored with **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)**.
 6. **[Building & Multi-Version Architecture](en/Building-and-Architecture.md)**
-   Repository layout (`common/src/main`, `common/src/compat`, `targets/*`, `examples/`), building all 8 loader/version targets, optional compatibility properties, and licensing.
+   Repository layout (`common/src/main`, `common/src/compat`, `targets/*`, `examples/`), building all 10 loader/version targets (`1.20.1`–`26.3`), optional compatibility properties, and licensing.
 
 ## Related Repositories
 
 - **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** — standalone Blockbench (`5.0.0+`) authoring plugin repository for `interactive_animation` scenes, participants, camera tracks, and particle/sound keyframes.
+- **[Superb Warfare: Boarding](https://github.com/kltyton/SuperbWarfare-Boarding)** — vehicle boarding/dismounting showcase addon powered by AnimCue.
 
 ## Core Design Principles
 

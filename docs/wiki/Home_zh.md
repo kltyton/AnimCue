@@ -17,11 +17,12 @@
 5. **[示例工程与动画参考](zh/示例工程与动画参考.md)**
    介绍仓库根目录 `examples/` 下的独立 Blockbench `.bbmodel` 示例工程与导出 `.animation.json`（不打入发行 `.jar`），配合独立插件 **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** 编辑导出。
 6. **[构建与多版本架构](zh/构建与多版本架构.md)**
-   工程分层（`common/src/main`、`common/src/compat`、`targets/*`、`examples/`）、8 个目标的构建方式、兼容参数与开源协议说明。
+   工程分层（`common/src/main`、`common/src/compat`、`targets/*`、`examples/`）、全部 10 个目标（`1.20.1`–`26.3`）的构建方式、兼容参数与开源协议说明。
 
 ## 关联独立仓库
 
 - **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** — 独立的 Blockbench（`5.0.0+`）互动动画创作插件仓库（包含插件源码、发行产物与专属 Wiki）。
+- **[卓越前线：登乘演出（Superb Warfare: Boarding）](https://github.com/kltyton/SuperbWarfare-Boarding)** — 基于合拍实现的载具上下车互动演出演示附属模组。
 
 ## 核心设计理念
 

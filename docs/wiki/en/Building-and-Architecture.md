@@ -14,13 +14,15 @@ AnimCue/
 │       └── compat/     # Version & loader bridges selected per target:
 │           ├── minecraft/
 │           │   ├── legacy/          # Direct rendering & GeckoLib 4 bridges (1.20.1, 1.21.1)
-│           │   ├── modern/          # RenderState submission & GeckoLib 5 / KBR bridges (26.1.2, 26.2)
-│           │   ├── registry_buffer/ # RegistryFriendlyByteBuf item codecs (1.21.1+)
-│           │   ├── pal/             # PAL & PAL More Rotation layer bridges (1.21.1, 26.1.2, 26.2)
+│           │   ├── modern/          # RenderState submission & GeckoLib 5 / KBR bridges (26.1.2, 26.2, 26.3)
+│           │   ├── registry_buffer/ # RegistryFriendlyByteBuf item codecs & TickRateManager (1.21.1+)
+│           │   ├── pre_26_3/        # Entity state & PoseStack bridges (1.20.1–26.2)
+│           │   ├── pal/             # PAL & PAL More Rotation layer bridges (1.21.1–26.3)
 │           │   ├── 1.20.1/          # 1.20.1-specific mixins & preview helpers
 │           │   ├── 1.21.1/          # 1.21.1-specific networking & PAL helpers
 │           │   ├── 26.1.2/          # 26.1.2-specific model feature mixins
-│           │   └── 26.2/            # 26.2-specific model feature mixins
+│           │   ├── 26.2/            # 26.2-specific model feature mixins
+│           │   └── 26.3/            # 26.3-specific model feature, PoseStack & EntityState bridges
 │           ├── fabric/              # Fabric entrypoints (1.20.1, 1.21.1, modern)
 │           ├── forge/               # Forge 1.20.1 entrypoints
 │           └── neoforge/            # NeoForge entrypoints (1.21.1, modern)
@@ -32,7 +34,9 @@ AnimCue/
 │   ├── fabric-26.1.2/
 │   ├── neoforge-26.1.2/
 │   ├── fabric-26.2/
-│   └── neoforge-26.2/
+│   ├── neoforge-26.2/
+│   ├── fabric-26.3/
+│   └── neoforge-26.3/
 ├── examples/           # Standalone Blockbench (.bbmodel) & animation examples (never packaged into JARs)
 └── docs/wiki/          # Bilingual developer Wiki (EN & ZH)
 ```

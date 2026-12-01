@@ -12,6 +12,8 @@
 
 | Target Directory | Minecraft | Loader |
 | --- | --- | --- |
+| `targets/fabric-26.3` | 26.3 | Fabric |
+| `targets/neoforge-26.3` | 26.3 | NeoForge |
 | `targets/fabric-26.2` | 26.2 | Fabric |
 | `targets/neoforge-26.2` | 26.2 | NeoForge |
 | `targets/fabric-26.1.2` | 26.1.2 | Fabric |
