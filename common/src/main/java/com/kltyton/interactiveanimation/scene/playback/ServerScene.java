@@ -838,13 +838,14 @@ final class ServerScene implements SceneHandle {
             return gone;
         });
 
+        int epoch = eventLedger.epoch();
         ScenePacket.Frame latestFrame = null;
         for (ServerPlayer player : level.players()) {
             if (!transport.available(player)) continue;
             boolean joined = viewers.add(player);
             short oneWayMs = latencyTracker.sampleOneWayMs(player);
             var frame = new ScenePacket.Frame(frameSeconds, approaching, quantized, sequence, gameTime,
-                    oneWayMs, playbackRate, detachedMask);
+                    oneWayMs, playbackRate, detachedMask, epoch);
             latestFrame = frame;
 
             if (joined) {
@@ -888,7 +889,8 @@ final class ServerScene implements SceneHandle {
             short oneWayMs = latencyTracker.sampleOneWayMs(player);
             var frame = new ScenePacket.Frame(lastBroadcastFrame.seconds(), lastBroadcastFrame.approaching(),
                     lastBroadcastFrame.poses(), lastBroadcastFrame.sequence(), level.getGameTime(),
-                    oneWayMs, lastBroadcastFrame.playbackRate(), lastBroadcastFrame.detachedMask());
+                    oneWayMs, lastBroadcastFrame.playbackRate(), lastBroadcastFrame.detachedMask(),
+                    Math.max(lastBroadcastFrame.epoch(), eventLedger.epoch()));
             deltaCodec.shouldTransmit(player.getUUID(), frame, true);
             sendFullLateJoinState(player, frame);
             SceneDiagnostics.recordFrameSent();
@@ -1017,6 +1019,7 @@ final class ServerScene implements SceneHandle {
     @Override public Object binding(String role) { return bindings.get(role); }
     @Override public void cancel() { finish(State.CANCELLED, false); }
     @Override public SceneLayer.Config layer() { return options.advanced().layer(); }
+    @Override public int epoch() { return eventLedger.epoch(); }
 
     @Override
     public Optional<BoneTrack.Pose> sampleRewoundPose(String role, double rewindSeconds) {

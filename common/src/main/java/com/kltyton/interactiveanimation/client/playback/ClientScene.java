@@ -84,6 +84,7 @@ public final class ClientScene implements SceneHandle {
     private int staleTimeoutTicks;
     private int marker;
     private int branchDepth;
+    private int localEpoch;
     private final SceneEffectDispatcher effects = new SceneEffectDispatcher();
     private Entity controlled;
     private AnimationControls.Lease control;
@@ -192,6 +193,9 @@ public final class ClientScene implements SceneHandle {
             if (current == null) {
                 present(frame);
             } else {
+                if (frame.epoch() > current.epoch()) {
+                    marker = 0;
+                }
                 before = current;
                 current = frame;
                 state = frame.approaching() ? State.APPROACHING : State.PLAYING;
@@ -453,7 +457,7 @@ public final class ClientScene implements SceneHandle {
             poses.add(target);
             rolePositions.put(role.participant.role(), target.position());
         }
-        accept(new ScenePacket.Frame(time, approaching, poses, 0, level.getGameTime(), (short) 0, 1.0F, detachedMask));
+        accept(new ScenePacket.Frame(time, approaching, poses, 0, level.getGameTime(), (short) 0, 1.0F, detachedMask, localEpoch));
         if (!approaching) {
             while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= time) {
                 var value = definition.markers().get(marker++);
@@ -529,6 +533,7 @@ public final class ClientScene implements SceneHandle {
         SceneId prevId = definition.id();
         captureOutgoingSnapshots(seconds());
         branchDepth++;
+        localEpoch++;
 
         if (transition.playNextPrimary() != null) {
             if (activePrimaryStop != null) activePrimaryStop.run();
@@ -817,6 +822,9 @@ public final class ClientScene implements SceneHandle {
     @Override public SceneLayer.Config layer() {
         if (remote != null) return remote.layer();
         return options != null ? options.advanced().layer() : SceneLayer.Config.BASE;
+    }
+    @Override public int epoch() {
+        return current != null ? current.epoch() : localEpoch;
     }
     @Override public void setVariable(String name, double value) { molangVars.set(name, value); }
     @Override public double getVariable(String name) { return molangVars.get(name); }

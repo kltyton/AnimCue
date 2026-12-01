@@ -112,14 +112,21 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
 
     public record Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses,
                         int sequence, long serverGameTime, short oneWayLatencyMs,
-                        float playbackRate, long detachedMask) {
+                        float playbackRate, long detachedMask, int epoch) {
         public Frame {
             poses = List.copyOf(poses);
             if (!Float.isFinite(playbackRate) || playbackRate < 0.0F) playbackRate = 1.0F;
+            if (epoch < 0) epoch = 0;
+        }
+
+        public Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses,
+                     int sequence, long serverGameTime, short oneWayLatencyMs,
+                     float playbackRate, long detachedMask) {
+            this(seconds, approaching, poses, sequence, serverGameTime, oneWayLatencyMs, playbackRate, detachedMask, 0);
         }
 
         public Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses) {
-            this(seconds, approaching, poses, 0, 0L, (short) 0, 1.0F, 0L);
+            this(seconds, approaching, poses, 0, 0L, (short) 0, 1.0F, 0L, 0);
         }
 
         public boolean isDetached(int roleIndex) {
@@ -210,7 +217,8 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
         for (int i = 0; i < count; i++) {
             poses.add(new BoneTrack.Pose(readVector(input), readVector(input), readVector(input)));
         }
-        var frame = new Frame(seconds, approaching, poses, sequence, serverGameTime, oneWayMs, playbackRate, detachedMask);
+        int epoch = input.isReadable() ? Math.max(0, input.readVarInt()) : 0;
+        var frame = new Frame(seconds, approaching, poses, sequence, serverGameTime, oneWayMs, playbackRate, detachedMask, epoch);
         return new ScenePacket(session, start, branch, frame, null);
     }
 
@@ -293,6 +301,7 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             writeVector(output, pose.rotation());
             writeVector(output, pose.scale());
         }
+        output.writeVarInt(frame.epoch);
     }
 
     private static List<Role> readRoles(FriendlyByteBuf input) {

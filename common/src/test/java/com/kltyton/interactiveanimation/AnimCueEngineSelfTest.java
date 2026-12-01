@@ -540,19 +540,34 @@ public final class AnimCueEngineSelfTest {
                 SceneBlend.Config.of(0.15, 0.2), 1.0, 45);
         var frame = new ScenePacket.Frame(0.35, false,
                 List.of(new BoneTrack.Pose(new Vec3(1, 2, 3), new Vec3(4, 5, 6), BoneTrack.UNIT_SCALE)),
-                12, 999L, (short) 65, 1.0F, 0L);
+                12, 999L, (short) 65, 1.0F, 0L, 3);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         new ScenePacket(sid, start, frame).write(buf);
         ScenePacket decodedStart = ScenePacket.read(buf);
         assertTrue(decodedStart.session().equals(sid) && decodedStart.start().clientStaleTimeoutTicks() == 45, "START packet round-trip");
-        assertTrue(decodedStart.frame().oneWayLatencyMs() == 65 && decodedStart.frame().sequence() == 12, "FRAME latency & seq round-trip");
+        assertTrue(decodedStart.frame().oneWayLatencyMs() == 65 && decodedStart.frame().sequence() == 12
+                && decodedStart.frame().epoch() == 3, "FRAME latency, seq & epoch round-trip");
+
+        // Backward-compatibility: legacy 8-arg / 3-arg Frame constructors default epoch=0,
+        // and legacy wire buffer without trailing epoch byte decodes cleanly as epoch=0.
+        var legacyFrame8 = new ScenePacket.Frame(0.2, false, List.of(BoneTrack.IDENTITY), 1, 10L, (short) 0, 1.0F, 0L);
+        var legacyFrame3 = new ScenePacket.Frame(0.2, false, List.of(BoneTrack.IDENTITY));
+        assertTrue(legacyFrame8.epoch() == 0 && legacyFrame3.epoch() == 0, "Legacy Frame constructors default epoch=0");
+        var legacyWire = new FriendlyByteBuf(Unpooled.buffer());
+        new ScenePacket(sid, null, legacyFrame8).write(legacyWire);
+        int truncatedLen = legacyWire.writerIndex() - 1; // drop trailing 1-byte VarInt(0) epoch
+        var truncatedBuf = new FriendlyByteBuf(legacyWire.retainedSlice(0, truncatedLen));
+        ScenePacket decodedLegacy = ScenePacket.read(truncatedBuf);
+        assertTrue(decodedLegacy.frame().epoch() == 0 && decodedLegacy.frame().sequence() == 1,
+                "Legacy v3 wire packet without trailing epoch decodes cleanly with epoch=0");
 
         var branchBuf = new FriendlyByteBuf(Unpooled.buffer());
         var branch = new ScenePacket.Branch(new SceneId("m:a.json", "anim.b"), 0.25, SceneBlend.Curve.CUBIC_IN_OUT,
                 false, List.of(new ScenePacket.Role(7, null, null, true, Map.of())), SceneBlend.Config.NONE);
         ScenePacket.branch(sid, branch, frame).write(branchBuf);
         ScenePacket decodedBranch = ScenePacket.read(branchBuf);
-        assertTrue(decodedBranch.branch() != null && decodedBranch.branch().scene().animation().equals("anim.b"), "BRANCH packet round-trip");
+        assertTrue(decodedBranch.branch() != null && decodedBranch.branch().scene().animation().equals("anim.b")
+                && decodedBranch.frame().epoch() == 3, "BRANCH packet & epoch round-trip");
 
         var stopBuf = new FriendlyByteBuf(Unpooled.buffer());
         ScenePacket.stop(sid, new ScenePacket.Stop(true, 0.2, SceneBlend.Curve.EASE_OUT_QUAD)).write(stopBuf);
@@ -1203,6 +1218,8 @@ public final class AnimCueEngineSelfTest {
         assertTrue(codec.shouldTransmit(viewer, f5, false), "Heartbeat transmits after maxSkipTicks");
         ScenePacket.Frame frozenFrame = new ScenePacket.Frame(0.25, false, base, 6, 105L, (short) 20, 0.0F, 0L);
         assertTrue(codec.shouldTransmit(viewer, frozenFrame, false), "PlaybackRate change (freeze) transmits immediately");
+        ScenePacket.Frame nextEpochFrame = new ScenePacket.Frame(0.25, false, base, 7, 106L, (short) 20, 0.0F, 0L, 1);
+        assertTrue(codec.shouldTransmit(viewer, nextEpochFrame, false), "Authoritative epoch advance transmits immediately");
 
         // A03/A05: ClientTimelineCompensator sequence guard & freeze support
         ClientTimelineCompensator comp = new ClientTimelineCompensator(5.0, 1.0);

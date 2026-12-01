@@ -92,4 +92,9 @@ public interface SceneHandle {
     default SceneLayer.Config layer() {
         return SceneLayer.Config.BASE;
     }
+
+    /** Returns the authoritative playback epoch for this scene (incremented on branch/loop restart, C14). */
+    default int epoch() {
+        return 0;
+    }
 }
