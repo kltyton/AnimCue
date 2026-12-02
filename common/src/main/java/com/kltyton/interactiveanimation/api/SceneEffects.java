@@ -1,6 +1,7 @@
 package com.kltyton.interactiveanimation.api;
 
 import com.kltyton.interactiveanimation.scene.playback.KbrParticleCompat;
+import com.kltyton.interactiveanimation.scene.playback.PalMoreParticleCompat;
 import com.kltyton.interactiveanimation.scene.playback.SbmParticleCompat;
 import com.kltyton.interactiveanimation.scene.playback.SceneEffectRegistry;
 import java.util.Objects;
@@ -60,7 +61,8 @@ public final class SceneEffects {
         Objects.requireNonNull(keyframe, "keyframe");
         Entity source = keyframe.role() != null && keyframe.playback() != null
                 && keyframe.playback().binding(keyframe.role()) instanceof Entity entity ? entity : null;
-        return spawnParticle(level, source, keyframe.position(), keyframe.effect(), keyframe.script());
+        return spawnParticle(level, keyframe.playback(), source, keyframe.position(),
+                keyframe.effect(), keyframe.locator(), keyframe.script(), keyframe.seconds(), 1, 0.0);
     }
 
     /**
@@ -90,9 +92,20 @@ public final class SceneEffects {
 
     /**
      * Spawns {@code effect} at {@code position} with evaluated MoLang {@code count} and {@code speed} parameters
-     * for vanilla/mod {@link ParticleType} entries, or forwards {@code script} to optional KBR/SBM particle bridges.
+     * for vanilla/mod {@link ParticleType} entries, or forwards {@code script} to optional PALMore (for players)
+     * or KBR/SBM (for non-player entities / fallback) particle bridges.
      */
     public static boolean spawnParticle(Level level, Entity sourceEntity, Vec3 position, String effect, String script,
+                                        int count, double speed) {
+        return spawnParticle(level, null, sourceEntity, position, effect, null, script, 0.0, count, speed);
+    }
+
+    /**
+     * Spawns {@code effect} at {@code position} with optional {@link SceneHandle}, {@code locator}, and timestamp
+     * context so player animation keyframes can be dispatched to optional PALMore controllers instead of KBR.
+     */
+    public static boolean spawnParticle(Level level, SceneHandle handle, Entity sourceEntity, Vec3 position,
+                                        String effect, String locator, String script, double seconds,
                                         int count, double speed) {
         if (level == null || position == null || effect == null || effect.isBlank()) return false;
         int safeCount = Math.max(1, Math.min(256, count));
@@ -111,6 +124,17 @@ public final class SceneEffects {
                 return true;
             }
             return false;
+        }
+        if (PalMoreParticleCompat.handlesPlayer(sourceEntity)) {
+            if (level.isClientSide()) {
+                if (PalMoreParticleCompat.dispatchSceneParticle(level, handle, sourceEntity, seconds, effect, locator, script)) {
+                    return true;
+                }
+            } else {
+                // When PALMore is installed, player animation particles are dispatched client-side to PALMore
+                // rather than broadcast to KBR's server emitter packet.
+                return false;
+            }
         }
         return KbrParticleCompat.spawn(level, sourceEntity, position, effect, script)
                 || SbmParticleCompat.spawn(level, position, effect);

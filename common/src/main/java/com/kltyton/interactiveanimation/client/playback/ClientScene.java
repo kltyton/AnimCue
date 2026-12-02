@@ -35,9 +35,11 @@ import com.kltyton.interactiveanimation.scene.blend.PoseSnapshot;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
+import com.kltyton.interactiveanimation.scene.playback.PalMoreParticleCompat;
 import com.kltyton.interactiveanimation.scene.playback.RoleMotion;
 import com.kltyton.interactiveanimation.scene.playback.SceneCollision;
 import com.kltyton.interactiveanimation.scene.playback.SceneEffectDispatcher;
+import com.kltyton.interactiveanimation.scene.playback.SceneEffectRegistry;
 import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.warp.MotionWarpSolver;
 import com.mojang.logging.LogUtils;
@@ -83,6 +85,7 @@ public final class ClientScene implements SceneHandle {
     private ClientTimelineCompensator compensator;
     private int staleTimeoutTicks;
     private int marker;
+    private int remoteParticleIndex;
     private int branchDepth;
     private int localEpoch;
     private final SceneEffectDispatcher effects = new SceneEffectDispatcher();
@@ -195,6 +198,7 @@ public final class ClientScene implements SceneHandle {
             } else {
                 if (frame.epoch() > current.epoch()) {
                     marker = 0;
+                    remoteParticleIndex = 0;
                 }
                 before = current;
                 current = frame;
@@ -232,6 +236,9 @@ public final class ClientScene implements SceneHandle {
         }
         history.reset();
         errorSmoother.clear();
+        PalMoreParticleCompat.onSceneClosed(level, this);
+        marker = 0;
+        remoteParticleIndex = 0;
         if (compensator != null) {
             compensator.resetForBranch(nextDef.length(), frame.seconds());
         }
@@ -266,6 +273,8 @@ public final class ClientScene implements SceneHandle {
         }
         history.reset();
         errorSmoother.clear();
+        PalMoreParticleCompat.onSceneClosed(level, this);
+        remoteParticleIndex = 0;
         before = null;
         current = null;
         accept(authFrame);
@@ -388,6 +397,7 @@ public final class ClientScene implements SceneHandle {
                     var value = definition.markers().get(marker++);
                     executeTimelineMolang(value.instruction(), remoteTime);
                 }
+                dispatchRemotePalMoreParticles(remoteTime);
             }
             return;
         }
@@ -488,6 +498,31 @@ public final class ClientScene implements SceneHandle {
         } catch (RuntimeException ignored) {}
     }
 
+    private void dispatchRemotePalMoreParticles(double remoteTime) {
+        if (!PalMoreParticleCompat.available()) return;
+        var particles = definition.particles();
+        while (remoteParticleIndex < particles.size() && particles.get(remoteParticleIndex).seconds() <= remoteTime) {
+            var kf = particles.get(remoteParticleIndex++);
+            if (remote != null && remote.nativePrimary() && kf.role() == null) continue;
+            Entity source;
+            if (kf.role() == null) {
+                int subjId = subjectId();
+                source = subjId >= 0 ? level.getEntity(subjId) : null;
+            } else {
+                Role role = roles.get(kf.role());
+                source = role == null || isRoleDetached(role) ? null : role.entity();
+            }
+            if (!PalMoreParticleCompat.handlesPlayer(source)) continue;
+            if (SceneEffectRegistry.particle(kf.effect()) != null) continue;
+            if (kf.condition() != null) {
+                MolangContext mCtx = MolangContext.of(level, source, kf.role(), remoteTime, definition.length(), 0.0F, molangVars);
+                if (!kf.condition().evaluateBool(mCtx)) continue;
+            }
+            PalMoreParticleCompat.dispatchSceneParticle(level, this, source, kf.seconds(),
+                    kf.effect(), kf.locator(), kf.script());
+        }
+    }
+
     private MolangContext sceneMolangContext(double time, float partialTick) {
         Entity primary = subjectId() >= 0 ? level.getEntity(subjectId()) : (subject != null ? subject.entity() : null);
         return MolangContext.of(level, primary, null, time, definition.length(), partialTick, molangVars);
@@ -532,6 +567,7 @@ public final class ClientScene implements SceneHandle {
         if (nextDef == null) throw new IllegalArgumentException("Unknown client branch target " + targetId);
         SceneId prevId = definition.id();
         captureOutgoingSnapshots(seconds());
+        PalMoreParticleCompat.onSceneClosed(level, this);
         branchDepth++;
         localEpoch++;
 
@@ -805,6 +841,7 @@ public final class ClientScene implements SceneHandle {
         if (closed()) return;
         state = finalState;
         postReleaseBlendOut = false;
+        PalMoreParticleCompat.onSceneClosed(level, this);
         closeControls();
         if (primaryStarted && activePrimaryStop != null) {
             activePrimaryStop.run();
@@ -843,6 +880,12 @@ public final class ClientScene implements SceneHandle {
         this.definition = plan.targetDefinition();
         this.marker = plan.migratedMarkerIndex();
         this.effects.seek(this.definition, plan.migratedSeconds());
+        this.remoteParticleIndex = 0;
+        var migratedParticles = this.definition.particles();
+        while (this.remoteParticleIndex < migratedParticles.size()
+                && migratedParticles.get(this.remoteParticleIndex).seconds() <= plan.migratedSeconds() + 1e-6) {
+            this.remoteParticleIndex++;
+        }
         primaryBones.clear();
         boolean nativePrimary = remote != null ? remote.nativePrimary() : subject.nativePlayback();
         if (!nativePrimary) {

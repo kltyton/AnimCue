@@ -39,6 +39,15 @@ public final class SceneMixinPlugin implements IMixinConfigPlugin {
                 return false;
             }
         }
+        if (mixin.endsWith("PalMoreClientAnimationsAccessor")) {
+            try {
+                ClassNode type = MixinService.getService().getBytecodeProvider().getClassNode(target);
+                return type != null && type.fields != null && type.fields.stream()
+                        .anyMatch(field -> "CONTROLLERS".equals(field.name) && "Ljava/util/Map;".equals(field.desc));
+            } catch (ClassNotFoundException | java.io.IOException unavailable) {
+                return false;
+            }
+        }
         boolean nativeAddon = mixin.endsWith("KbrAddonActorMixin");
         boolean sbmModel = mixin.endsWith("SbmV1LegacyModelMixin")
                 || mixin.endsWith("SbmV1CommonModelMixin")

@@ -11,7 +11,8 @@
     "SbmV1LegacyModelMixin",
     "SbmV1CommonModelMixin",
     "SbmV2BakedModelMixin",
-    "SbmV2TreeModelMixin"
+    "SbmV2TreeModelMixin",
+    "PalMoreClientAnimationsAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

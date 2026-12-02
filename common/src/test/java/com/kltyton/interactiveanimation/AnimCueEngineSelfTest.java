@@ -1596,6 +1596,20 @@ public final class AnimCueEngineSelfTest {
         assertTrue(SceneCapabilities.query(SceneCapabilities.DIAGNOSTICS, null, null).isPresent(), "Built-in DIAGNOSTICS capability resolves");
         SceneCapabilities.clear();
 
+        // PALMore player particle compat gate & namespace extraction
+        assertTrue("phantom_blade_lumen".equals(
+                com.kltyton.interactiveanimation.scene.playback.PalMoreParticleCompat
+                        .extractNamespace("phantom_blade_lumen:combat/trail_yanyuedao_heavy")),
+                "PALMore namespace extraction matches effect namespace");
+        assertTrue(com.kltyton.interactiveanimation.scene.playback.PalMoreParticleCompat.extractNamespace("no_colon").isEmpty(),
+                "PALMore namespace extraction returns empty without colon");
+        assertTrue(!com.kltyton.interactiveanimation.scene.playback.PalMoreParticleCompat.handlesPlayer(null),
+                "PALMore handlesPlayer rejects null entity safely");
+        assertTrue(!com.kltyton.interactiveanimation.api.SceneEffects.spawnParticle(
+                null, null, null, Vec3.ZERO, "phantom_blade_lumen:combat/trail_yanyuedao_heavy",
+                "right_item", "follow=true; rotate=true; scale=1.0", 0.30, 1, 0.0),
+                "SceneEffects locator/handle overload handles null level safely");
+
         // C08: Performance regression budget (10,000 pose compositions + delta quantizations < 2000ms)
         long t0 = System.nanoTime();
         var layerA = new PoseLayerCompositor.LayerSample(SceneLayer.Config.BASE, BoneTrack.IDENTITY, 1.0F, 1.0F,

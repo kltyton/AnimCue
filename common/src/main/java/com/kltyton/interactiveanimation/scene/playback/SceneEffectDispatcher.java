@@ -120,7 +120,8 @@ public final class SceneEffectDispatcher {
             } else if (!nativePlayback || role != null) {
                 int count = (int) Math.max(1, Math.min(256, Math.round(kf.count().evaluate(mCtx))));
                 double speed = Math.max(0.0, kf.speed().evaluate(mCtx));
-                SceneEffects.spawnParticle(level, source, pos, kf.effect(), kf.script(), count, speed);
+                SceneEffects.spawnParticle(level, handle, source, pos, kf.effect(), kf.locator(), kf.script(),
+                        kf.seconds(), count, speed);
             }
             if (ledger != null && level != null) {
                 SceneEvents.emit(SceneEvents.Type.PARTICLE_FIRED, handle, level.getGameTime(), kf.seconds(), kf.effect());
