@@ -68,6 +68,7 @@ public final class DeltaFrameCodec {
                 || state.epoch != frame.epoch()
                 || state.approaching != frame.approaching()
                 || state.detachedMask != frame.detachedMask()
+                || state.visualOnlyMask != frame.visualOnlyMask()
                 || Math.abs(state.playbackRate - frame.playbackRate()) > 1.0e-3F
                 || Math.abs(frame.seconds() - state.seconds) > 0.25
                 || posesDiffer(state.poses, frame.poses())) {
@@ -110,23 +111,25 @@ public final class DeltaFrameCodec {
         final boolean approaching;
         final float playbackRate;
         final long detachedMask;
+        final long visualOnlyMask;
         final int epoch;
         final List<BoneTrack.Pose> poses;
         int skipped;
 
         private ViewerState(double seconds, boolean approaching, float playbackRate,
-                            long detachedMask, int epoch, List<BoneTrack.Pose> poses) {
+                            long detachedMask, long visualOnlyMask, int epoch, List<BoneTrack.Pose> poses) {
             this.seconds = seconds;
             this.approaching = approaching;
             this.playbackRate = playbackRate;
             this.detachedMask = detachedMask;
+            this.visualOnlyMask = visualOnlyMask;
             this.epoch = epoch;
             this.poses = List.copyOf(poses);
         }
 
         static ViewerState from(ScenePacket.Frame frame) {
             return new ViewerState(frame.seconds(), frame.approaching(), frame.playbackRate(),
-                    frame.detachedMask(), frame.epoch(), frame.poses());
+                    frame.detachedMask(), frame.visualOnlyMask(), frame.epoch(), frame.poses());
         }
     }
 }

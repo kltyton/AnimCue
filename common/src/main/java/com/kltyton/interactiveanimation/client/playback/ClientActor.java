@@ -16,18 +16,25 @@ import org.slf4j.Logger;
 public record ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
                           double seconds, Map<String, BoneTrack> bones, Set<String> missing,
                           BlendEvaluator.Weights blend, Map<String, SolvedBoneOverride> ikOverrides,
-                          MolangContext molangContext) {
+                          MolangContext molangContext, boolean visualOnly) {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     public ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
                        double seconds, Map<String, BoneTrack> bones, Set<String> missing) {
-        this(role, visual, bound, physical, pose, seconds, bones, missing, BlendEvaluator.Weights.FULL, Map.of(), null);
+        this(role, visual, bound, physical, pose, seconds, bones, missing, BlendEvaluator.Weights.FULL, Map.of(), null, false);
     }
 
     public ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
                        double seconds, Map<String, BoneTrack> bones, Set<String> missing,
                        BlendEvaluator.Weights blend, Map<String, SolvedBoneOverride> ikOverrides) {
-        this(role, visual, bound, physical, pose, seconds, bones, missing, blend, ikOverrides, null);
+        this(role, visual, bound, physical, pose, seconds, bones, missing, blend, ikOverrides, null, false);
+    }
+
+    public ClientActor(String role, Object visual, Entity bound, boolean physical, BoneTrack.Pose pose,
+                       double seconds, Map<String, BoneTrack> bones, Set<String> missing,
+                       BlendEvaluator.Weights blend, Map<String, SolvedBoneOverride> ikOverrides,
+                       MolangContext molangContext) {
+        this(role, visual, bound, physical, pose, seconds, bones, missing, blend, ikOverrides, molangContext, false);
     }
 
     public ClientActor {
@@ -36,6 +43,11 @@ public record ClientActor(String role, Object visual, Entity bound, boolean phys
         molangContext = molangContext == null
                 ? MolangContext.of(bound != null ? bound.level() : null, bound, role, seconds, 0.0, 0.0F, null)
                 : molangContext;
+    }
+
+    /** Returns {@code true} when AnimCue is holding this actor's corpse visual pose and should suppress vanilla death tilt. */
+    public boolean suppressDeathFlip() {
+        return visualOnly;
     }
 
     public float boneBlendWeight() {

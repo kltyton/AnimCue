@@ -112,7 +112,7 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
 
     public record Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses,
                         int sequence, long serverGameTime, short oneWayLatencyMs,
-                        float playbackRate, long detachedMask, int epoch) {
+                        float playbackRate, long detachedMask, int epoch, long visualOnlyMask) {
         public Frame {
             poses = List.copyOf(poses);
             if (!Float.isFinite(playbackRate) || playbackRate < 0.0F) playbackRate = 1.0F;
@@ -121,16 +121,28 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
 
         public Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses,
                      int sequence, long serverGameTime, short oneWayLatencyMs,
+                     float playbackRate, long detachedMask, int epoch) {
+            this(seconds, approaching, poses, sequence, serverGameTime, oneWayLatencyMs,
+                    playbackRate, detachedMask, epoch, 0L);
+        }
+
+        public Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses,
+                     int sequence, long serverGameTime, short oneWayLatencyMs,
                      float playbackRate, long detachedMask) {
-            this(seconds, approaching, poses, sequence, serverGameTime, oneWayLatencyMs, playbackRate, detachedMask, 0);
+            this(seconds, approaching, poses, sequence, serverGameTime, oneWayLatencyMs,
+                    playbackRate, detachedMask, 0, 0L);
         }
 
         public Frame(double seconds, boolean approaching, List<BoneTrack.Pose> poses) {
-            this(seconds, approaching, poses, 0, 0L, (short) 0, 1.0F, 0L, 0);
+            this(seconds, approaching, poses, 0, 0L, (short) 0, 1.0F, 0L, 0, 0L);
         }
 
         public boolean isDetached(int roleIndex) {
             return roleIndex >= 0 && roleIndex < 64 && ((detachedMask >>> roleIndex) & 1L) != 0L;
+        }
+
+        public boolean isVisualOnly(int roleIndex) {
+            return roleIndex >= 0 && roleIndex < 64 && ((visualOnlyMask >>> roleIndex) & 1L) != 0L;
         }
     }
 
@@ -218,7 +230,9 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             poses.add(new BoneTrack.Pose(readVector(input), readVector(input), readVector(input)));
         }
         int epoch = input.isReadable() ? Math.max(0, input.readVarInt()) : 0;
-        var frame = new Frame(seconds, approaching, poses, sequence, serverGameTime, oneWayMs, playbackRate, detachedMask, epoch);
+        long visualOnlyMask = input.isReadable() ? input.readVarLong() : 0L;
+        var frame = new Frame(seconds, approaching, poses, sequence, serverGameTime, oneWayMs,
+                playbackRate, detachedMask, epoch, visualOnlyMask);
         return new ScenePacket(session, start, branch, frame, null);
     }
 
@@ -302,6 +316,7 @@ public record ScenePacket(UUID session, Start start, Branch branch, Frame frame,
             writeVector(output, pose.scale());
         }
         output.writeVarInt(frame.epoch);
+        output.writeVarLong(frame.visualOnlyMask);
     }
 
     private static List<Role> readRoles(FriendlyByteBuf input) {

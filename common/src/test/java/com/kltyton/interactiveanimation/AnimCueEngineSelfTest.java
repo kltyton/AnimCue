@@ -540,26 +540,57 @@ public final class AnimCueEngineSelfTest {
                 SceneBlend.Config.of(0.15, 0.2), 1.0, 45);
         var frame = new ScenePacket.Frame(0.35, false,
                 List.of(new BoneTrack.Pose(new Vec3(1, 2, 3), new Vec3(4, 5, 6), BoneTrack.UNIT_SCALE)),
-                12, 999L, (short) 65, 1.0F, 0L, 3);
+                12, 999L, (short) 65, 1.0F, 0L, 3, 1L << 1);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         new ScenePacket(sid, start, frame).write(buf);
         ScenePacket decodedStart = ScenePacket.read(buf);
         assertTrue(decodedStart.session().equals(sid) && decodedStart.start().clientStaleTimeoutTicks() == 45, "START packet round-trip");
         assertTrue(decodedStart.frame().oneWayLatencyMs() == 65 && decodedStart.frame().sequence() == 12
-                && decodedStart.frame().epoch() == 3, "FRAME latency, seq & epoch round-trip");
+                && decodedStart.frame().epoch() == 3
+                && decodedStart.frame().isVisualOnly(1) && !decodedStart.frame().isVisualOnly(0),
+                "FRAME latency, seq, epoch & visualOnlyMask round-trip");
 
-        // Backward-compatibility: legacy 8-arg / 3-arg Frame constructors default epoch=0,
-        // and legacy wire buffer without trailing epoch byte decodes cleanly as epoch=0.
+        // Backward-compatibility: legacy 9-arg / 8-arg / 3-arg Frame constructors default visualOnlyMask=0L (and epoch=0),
+        // and legacy wire buffers without trailing visualOnlyMask / epoch bytes decode cleanly.
+        var legacyFrame9 = new ScenePacket.Frame(0.2, false, List.of(BoneTrack.IDENTITY), 1, 10L, (short) 0, 1.0F, 0L, 2);
         var legacyFrame8 = new ScenePacket.Frame(0.2, false, List.of(BoneTrack.IDENTITY), 1, 10L, (short) 0, 1.0F, 0L);
         var legacyFrame3 = new ScenePacket.Frame(0.2, false, List.of(BoneTrack.IDENTITY));
-        assertTrue(legacyFrame8.epoch() == 0 && legacyFrame3.epoch() == 0, "Legacy Frame constructors default epoch=0");
+        assertTrue(legacyFrame9.epoch() == 2 && legacyFrame9.visualOnlyMask() == 0L
+                && legacyFrame8.epoch() == 0 && legacyFrame8.visualOnlyMask() == 0L
+                && legacyFrame3.epoch() == 0 && legacyFrame3.visualOnlyMask() == 0L,
+                "Legacy Frame constructors default epoch=0 / visualOnlyMask=0L");
         var legacyWire = new FriendlyByteBuf(Unpooled.buffer());
         new ScenePacket(sid, null, legacyFrame8).write(legacyWire);
-        int truncatedLen = legacyWire.writerIndex() - 1; // drop trailing 1-byte VarInt(0) epoch
-        var truncatedBuf = new FriendlyByteBuf(legacyWire.retainedSlice(0, truncatedLen));
-        ScenePacket decodedLegacy = ScenePacket.read(truncatedBuf);
-        assertTrue(decodedLegacy.frame().epoch() == 0 && decodedLegacy.frame().sequence() == 1,
-                "Legacy v3 wire packet without trailing epoch decodes cleanly with epoch=0");
+        // Drop both trailing VarInt(0) epoch and VarLong(0) visualOnlyMask (pre-hotfix v3 peer)
+        var preHotfixBuf = new FriendlyByteBuf(legacyWire.retainedSlice(0, legacyWire.writerIndex() - 2));
+        ScenePacket decodedPreHotfix = ScenePacket.read(preHotfixBuf);
+        assertTrue(decodedPreHotfix.frame().epoch() == 0 && decodedPreHotfix.frame().visualOnlyMask() == 0L
+                && decodedPreHotfix.frame().sequence() == 1,
+                "Pre-hotfix v3 wire packet without trailing epoch/visualOnlyMask decodes cleanly");
+        // Drop only trailing VarLong(0) visualOnlyMask (hotfix1/2 v3 peer)
+        var hotfix2Wire = new FriendlyByteBuf(Unpooled.buffer());
+        new ScenePacket(sid, null, legacyFrame9).write(hotfix2Wire);
+        var hotfix2Buf = new FriendlyByteBuf(hotfix2Wire.retainedSlice(0, hotfix2Wire.writerIndex() - 1));
+        ScenePacket decodedHotfix2 = ScenePacket.read(hotfix2Buf);
+        assertTrue(decodedHotfix2.frame().epoch() == 2 && decodedHotfix2.frame().visualOnlyMask() == 0L,
+                "Hotfix1/2 v3 wire packet without trailing visualOnlyMask preserves epoch and defaults visualOnlyMask=0L");
+
+        // HOLD_VISUAL_POSE recovery policy & release markers
+        var holdPolicy = SceneRecovery.Policy.DEFAULT
+                .holdVisualPoseOnDeath("victim", "GAA_RagdollOnDead", "GAA_ExecutionToLie")
+                .withVisualReleaseMarkers("*", "finisher_ragdoll");
+        assertTrue(holdPolicy.actionFor(SceneRecovery.Reason.DEATH, "victim") == SceneRecovery.Action.HOLD_VISUAL_POSE,
+                "HOLD_VISUAL_POSE configured for DEATH on role");
+        assertTrue(holdPolicy.actionFor(SceneRecovery.Reason.ENTITY_REMOVED, "victim") == SceneRecovery.Action.HOLD_VISUAL_POSE,
+                "HOLD_VISUAL_POSE configured for ENTITY_REMOVED on role");
+        assertTrue(holdPolicy.actionFor(SceneRecovery.Reason.DEATH, null) == SceneRecovery.Action.CANCEL_SCENE,
+                "HOLD_VISUAL_POSE falls back to CANCEL_SCENE for null subject role");
+        assertTrue(holdPolicy.shouldReleaseVisualPose("victim", "GAA_RagdollOnDead")
+                && holdPolicy.shouldReleaseVisualPose("victim", "GAA_ExecutionToLie")
+                && !holdPolicy.shouldReleaseVisualPose("victim", "finisher_hit_1")
+                && !holdPolicy.shouldReleaseVisualPose("other", "GAA_RagdollOnDead")
+                && holdPolicy.shouldReleaseVisualPose("other", "finisher_ragdoll"),
+                "Visual release marker matching honors per-role and wildcard markers");
 
         var branchBuf = new FriendlyByteBuf(Unpooled.buffer());
         var branch = new ScenePacket.Branch(new SceneId("m:a.json", "anim.b"), 0.25, SceneBlend.Curve.CUBIC_IN_OUT,
@@ -1220,6 +1251,8 @@ public final class AnimCueEngineSelfTest {
         assertTrue(codec.shouldTransmit(viewer, frozenFrame, false), "PlaybackRate change (freeze) transmits immediately");
         ScenePacket.Frame nextEpochFrame = new ScenePacket.Frame(0.25, false, base, 7, 106L, (short) 20, 0.0F, 0L, 1);
         assertTrue(codec.shouldTransmit(viewer, nextEpochFrame, false), "Authoritative epoch advance transmits immediately");
+        ScenePacket.Frame visualOnlyFrame = new ScenePacket.Frame(0.25, false, base, 8, 107L, (short) 20, 0.0F, 0L, 1, 1L);
+        assertTrue(codec.shouldTransmit(viewer, visualOnlyFrame, false), "HOLD_VISUAL_POSE visualOnlyMask change transmits immediately");
 
         // A03/A05: ClientTimelineCompensator sequence guard & freeze support
         ClientTimelineCompensator comp = new ClientTimelineCompensator(5.0, 1.0);

@@ -45,6 +45,16 @@ public final class LegacyActorRenderer {
                     entity.setPos(value.pose().position());
                     entity.setOldPosAndRot();
                 }
+                if (value.suppressDeathFlip() && entity instanceof net.minecraft.world.entity.LivingEntity living && living.deathTime > 0) {
+                    int savedDeathTime = living.deathTime;
+                    int savedHurtTime = living.hurtTime;
+                    living.deathTime = 0;
+                    living.hurtTime = 0;
+                    restore.add(() -> {
+                        living.deathTime = savedDeathTime;
+                        living.hurtTime = savedHurtTime;
+                    });
+                }
                 var dispatcher = client.getEntityRenderDispatcher();
                 RootPose.orient(poses, value, entity.getYRot());
                 dispatcher.render(entity, 0, 0, 0, entity.getYRot(), partialTick, poses, buffers,

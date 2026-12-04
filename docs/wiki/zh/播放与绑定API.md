@@ -173,6 +173,7 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 - **历史回溯与动态参与者**：`SceneHandle.sampleRewoundPose(role, rewindSeconds)` 进行有限时间窗口回溯；`SceneHandle.addParticipant(role, binding)` 支持运行中动态加入/恢复参与者。
 - **场景组合与热重载迁移**：`InteractiveScenes.playComposite(...)` 执行 `SceneComposition` 顺序/并行/嵌套组合；`InteractiveScenes.reload(owner, file)` 在线迁移兼容运行中场景。
 - **无锁渲染快照、诊断与跨版本 Capability**：`ClientScenes.snapshot(entityId)` 无锁读取已合成的不可变 `RenderPoseSnapshot`；`InteractiveScenes.diagnostics()` 返回性能指标；`SceneCapabilities` 与 `ExternalPoseBridgeRegistry` 提供零反射跨库 SPI。
+- **处决死亡受方视觉姿态保留（`0.4.1+hotfix3`）**：`SceneRecovery.Action.HOLD_VISUAL_POSE` 与 `SceneRecovery.Policy.holdVisualPoseOnDeath(role, releaseMarkers...)` 在保留服务端真实伤害、死亡、经验与掉落的同时，让客户端继续显示受方最后一段收势姿态（抑制原版 90° 死亡倾倒并在实体被移除后无缝续播缓存外观），直至命中指定 ragdoll 标记、调用 `SceneHandle.detachRole(role)` 或场景结束。
 
 ---
 

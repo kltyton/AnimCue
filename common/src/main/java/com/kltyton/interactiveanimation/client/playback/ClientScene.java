@@ -621,7 +621,7 @@ public final class ClientScene implements SceneHandle {
         }
         for (Role role : roles.values()) {
             if (role.entityId != player.getId()) continue;
-            if (current.isDetached(role.index)) {
+            if (current.isDetached(role.index) || current.isVisualOnly(role.index)) {
                 closeControls();
                 return;
             }
@@ -677,7 +677,10 @@ public final class ClientScene implements SceneHandle {
             if (isRoleDetached(role)) continue;
             var bound = role.entity();
             if (bound == entity) return role.actor(partialTick);
-            if (preview == null && bound == null && role.visual == entity) preview = role;
+            if (preview == null && bound == null
+                    && (role.visual == entity || (isRoleVisualOnly(role) && role.cachedEntity == entity))) {
+                preview = role;
+            }
         }
         int subjectId = subjectId();
         if (!primaryBones.isEmpty() && subjectId >= 0 && entity.getId() == subjectId) {
@@ -707,7 +710,11 @@ public final class ClientScene implements SceneHandle {
         for (var role : roles.values()) {
             if (isRoleDetached(role)) continue;
             Entity entity = role.entity();
-            if (entity != null ? !submitted.test(entity) : role.entityId < 0) {
+            if (entity != null) {
+                if (!submitted.test(entity)) {
+                    result.add(role.actor(partialTick));
+                }
+            } else if (role.entityId < 0 || (isRoleVisualOnly(role) && role.cachedEntity != null)) {
                 result.add(role.actor(partialTick));
             }
         }
@@ -794,6 +801,10 @@ public final class ClientScene implements SceneHandle {
         return role.detached || (current != null && current.isDetached(role.index));
     }
 
+    private boolean isRoleVisualOnly(Role role) {
+        return role.visualOnly || (current != null && current.isVisualOnly(role.index));
+    }
+
     private TargetAnchor.Transform resolveClientAnchor(Role requester, String anchorId, double atSeconds) {
         TargetAnchor.Provider provider = dynamicAnchors.get(anchorId);
         TargetAnchor.Spec spec = definition.anchors().get(anchorId);
@@ -843,6 +854,9 @@ public final class ClientScene implements SceneHandle {
         postReleaseBlendOut = false;
         PalMoreParticleCompat.onSceneClosed(level, this);
         closeControls();
+        for (Role role : roles.values()) {
+            role.cachedEntity = null;
+        }
         if (primaryStarted && activePrimaryStop != null) {
             activePrimaryStop.run();
             primaryStarted = false;
@@ -1017,7 +1031,9 @@ public final class ClientScene implements SceneHandle {
         final Map<String, BoneTrack> bones = new LinkedHashMap<>();
         final Set<String> missing = ClientActor.diagnostics();
         Entity carrier;
+        Entity cachedEntity;
         boolean detached;
+        boolean visualOnly;
 
         Role(int index, SceneDefinition.Participant participant, Object value, int entityId, boolean physical,
              Map<String, String> mapping) {
@@ -1026,6 +1042,7 @@ public final class ClientScene implements SceneHandle {
             this.entityId = entityId;
             this.physical = physical;
             bound = value instanceof Entity entity ? entity : null;
+            cachedEntity = bound != null ? bound : (entityId >= 0 ? level.getEntity(entityId) : null);
             visual = value == null && entityId < 0 ? ClientAssets.preview(level, participant) : value;
             carrier = options == null ? null : options.carrier();
             motion = subject == null ? null : new RoleMotion(carrier == null ? subject.frame()
@@ -1055,7 +1072,10 @@ public final class ClientScene implements SceneHandle {
         }
 
         Entity entity() {
-            return entityId < 0 ? bound : level.getEntity(entityId);
+            if (entityId < 0) return bound;
+            Entity live = level.getEntity(entityId);
+            if (live != null) cachedEntity = live;
+            return live;
         }
 
         boolean valid() {
@@ -1084,14 +1104,16 @@ public final class ClientScene implements SceneHandle {
 
         ClientActor actor(float partialTick) {
             Entity entity = entity();
+            boolean holdVisual = isRoleVisualOnly(this);
+            Entity renderEntity = entity != null ? entity : (holdVisual ? cachedEntity : null);
             double time = currentSampleSeconds(partialTick);
-            MolangContext mCtx = MolangContext.of(level, entity, participant.role(), time, definition.length(), partialTick, molangVars);
+            MolangContext mCtx = MolangContext.of(level, renderEntity, participant.role(), time, definition.length(), partialTick, molangVars);
             BoneTrack.Pose rootPose = sampleRolePose(this, partialTick);
             BlendEvaluator.Weights weights = evaluateBlendWeights(participant.role(), time, partialTick);
             if (weights.isCrossfading()) {
                 rootPose = BlendEvaluator.crossfadePose(weights.outgoing().root(), rootPose, weights.crossfadeProgress());
             }
-            if (weights.root() < 0.9999F && entity != null) {
+            if (weights.root() < 0.9999F && entity != null && !holdVisual) {
                 BoneTrack.Pose live = new BoneTrack.Pose(entity.getPosition(partialTick),
                         new Vec3(0.0, entity.getYRot(), 0.0), BoneTrack.UNIT_SCALE);
                 rootPose = BlendEvaluator.crossfadePose(live, rootPose, weights.root());
@@ -1099,13 +1121,13 @@ public final class ClientScene implements SceneHandle {
 
             Map<String, SolvedBoneOverride> solvedIk = Map.of();
             if (!ikConstraints.isEmpty() && weights.bones() > 1e-4F) {
-                boolean hasBend = PlayerPoseOwnership.hasBendSupport(entity);
-                solvedIk = ClientIkEvaluator.evaluate(entity, rootPose, ikConstraints,
+                boolean hasBend = PlayerPoseOwnership.hasBendSupport(renderEntity);
+                solvedIk = ClientIkEvaluator.evaluate(renderEntity, rootPose, ikConstraints,
                         anchorId -> resolveClientAnchor(this, anchorId, time), time, hasBend, mCtx);
             }
 
-            return new ClientActor(participant.role(), entity == null ? visual : entity, entity, physical,
-                    rootPose, time, bones, missing, weights, solvedIk, mCtx);
+            return new ClientActor(participant.role(), renderEntity == null ? visual : renderEntity, entity, physical && !holdVisual,
+                    rootPose, time, bones, missing, weights, solvedIk, mCtx, holdVisual);
         }
     }
 }

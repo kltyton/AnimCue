@@ -320,7 +320,7 @@ final class ServerScene implements SceneHandle {
             }
         }
         for (Role role : roles.values()) {
-            if (role.detached) continue;
+            if (role.detached || role.visualOnly) continue;
             if (role.carrier != null) {
                 SceneRecovery.Reason carrierReason = SceneRecoveryGuard.classifyEntity(role.carrier, level, null, 0.0);
                 if (carrierReason != null) {
@@ -347,6 +347,11 @@ final class ServerScene implements SceneHandle {
             }
             return true;
         }
+        if (action == SceneRecovery.Action.HOLD_VISUAL_POSE) {
+            enterVisualOnlyInternal(role);
+            fireRecoveryEvent(reason, role.participant.role(), role.entity, null, false);
+            return true;
+        }
         if (action == SceneRecovery.Action.DETACH_ROLE) {
             Vec3 restored = detachRoleInternal(role, reason, reason != SceneRecovery.Reason.TELEPORT);
             fireRecoveryEvent(reason, role.participant.role(), role.entity, restored, false);
@@ -371,12 +376,21 @@ final class ServerScene implements SceneHandle {
         fireRecoveryEvent(reason, roleName, affected, restored, true);
     }
 
+    private void enterVisualOnlyInternal(Role role) {
+        if (role.visualOnly || role.detached) return;
+        role.visualOnly = true;
+        role.releaseControls();
+        forceNextBroadcast = true;
+    }
+
     private Vec3 detachRoleInternal(Role role, SceneRecovery.Reason reason, boolean allowSafeRestore) {
+        boolean wasVisualOnly = role.visualOnly;
+        role.visualOnly = false;
         role.detached = true;
         role.releaseControls();
         forceNextBroadcast = true;
         Vec3 restored = null;
-        if (allowSafeRestore && options.advanced().recoveryPolicy().restoreSafePosition()
+        if (!wasVisualOnly && allowSafeRestore && options.advanced().recoveryPolicy().restoreSafePosition()
                 && role.driven() && role.entity != null && reason != SceneRecovery.Reason.DEATH) {
             restored = tryRestoreSafePosition(role);
         }
@@ -417,7 +431,7 @@ final class ServerScene implements SceneHandle {
             return;
         }
         for (Role role : roles.values()) {
-            if (role.entity == player && !role.detached) {
+            if (role.entity == player && !role.detached && !role.visualOnly) {
                 handleRoleAnomaly(role, reason, options.advanced().recoveryPolicy());
                 return;
             }
@@ -431,7 +445,7 @@ final class ServerScene implements SceneHandle {
             return;
         }
         for (Role role : roles.values()) {
-            if (role.entity == entity && !role.detached) {
+            if (role.entity == entity && !role.detached && !role.visualOnly) {
                 handleRoleAnomaly(role, reason, options.advanced().recoveryPolicy());
                 return;
             }
@@ -445,7 +459,7 @@ final class ServerScene implements SceneHandle {
             return;
         }
         for (Role role : roles.values()) {
-            if (!role.detached && role.entity != null && role.entity.chunkPosition().equals(chunkPos)) {
+            if (!role.detached && !role.visualOnly && role.entity != null && role.entity.chunkPosition().equals(chunkPos)) {
                 if (!handleRoleAnomaly(role, SceneRecovery.Reason.CHUNK_UNLOAD, options.advanced().recoveryPolicy())) return;
             }
         }
@@ -507,6 +521,17 @@ final class ServerScene implements SceneHandle {
                 poses.add(actual);
                 rolePositions.put(role.participant.role(), actual.position());
                 historySnapshot.put(role.participant.role(), actual);
+                continue;
+            }
+            if (role.visualOnly) {
+                BoneTrack.Pose target = role.sample(seconds);
+                if (motionPolicy.enabled() && motionPolicy.stepUpSlabsAndStairs() && role.terrainLiftY != 0.0) {
+                    target = new BoneTrack.Pose(target.position().add(0.0, role.terrainLiftY, 0.0),
+                            target.rotation(), target.scale());
+                }
+                poses.add(target);
+                rolePositions.put(role.participant.role(), target.position());
+                historySnapshot.put(role.participant.role(), target);
                 continue;
             }
             BoneTrack.Pose target = role.sample(seconds);
@@ -595,6 +620,13 @@ final class ServerScene implements SceneHandle {
                 options.marker().accept(new PlaybackOptions.Marker(this, event.instruction(), event.seconds()));
                 SceneEvents.emit(SceneEvents.Type.MARKER_FIRED, this, level.getGameTime(), event.seconds(), event.instruction());
                 if (closed()) return;
+                SceneRecovery.Policy markerRecovery = options.advanced().recoveryPolicy();
+                for (Role r : roles.values()) {
+                    if (r.visualOnly && !r.detached
+                            && markerRecovery.shouldReleaseVisualPose(r.participant.role(), event.instruction())) {
+                        detachRoleInternal(r, SceneRecovery.Reason.DEATH, false);
+                    }
+                }
                 if (stateMachineRuntime != null) {
                     var smCtx = new SceneBranch.Context(this, definition.id(), seconds, event.instruction(), sceneMolangContext());
                     if (applyStateMachineDecision(stateMachineRuntime.onMarker(
@@ -620,8 +652,23 @@ final class ServerScene implements SceneHandle {
             if (replanner != null && replanner.enabled() && tryDynamicReplan(anyPathBlocked, anyHazardAhead)) return;
         }
 
+        // Detect synchronous role death triggered inside marker/effect callbacks on this same tick
+        // so HOLD_VISUAL_POSE activates with zero 1-tick death-tilt flash on the client.
+        SceneRecovery.Policy postTickRecovery = options.advanced().recoveryPolicy();
+        for (Role r : roles.values()) {
+            if (!r.detached && !r.visualOnly && r.entity != null && !r.entity.isAlive()) {
+                if (!handleRoleAnomaly(r, SceneRecovery.Reason.DEATH, postTickRecovery)) return;
+            }
+        }
+        long finalDetachedMask = 0L;
+        long finalVisualOnlyMask = 0L;
+        for (Role r : roles.values()) {
+            if (r.detached) finalDetachedMask |= (1L << r.index);
+            else if (r.visualOnly) finalVisualOnlyMask |= (1L << r.index);
+        }
+
         boolean isEnd = !approaching && seconds >= definition.length();
-        publish(seconds, approaching, poses, detachedMask, clock.effectivePlaybackRate(),
+        publish(seconds, approaching, poses, finalDetachedMask, finalVisualOnlyMask, clock.effectivePlaybackRate(),
                 isEnd || forceNextBroadcast || stepping);
         forceNextBroadcast = false;
         finalFrame = isEnd;
@@ -825,7 +872,7 @@ final class ServerScene implements SceneHandle {
     }
 
     private void publish(double frameSeconds, boolean approaching, List<BoneTrack.Pose> poses,
-                         long detachedMask, float playbackRate, boolean forceAll) {
+                         long detachedMask, long visualOnlyMask, float playbackRate, boolean forceAll) {
         sequence++;
         long gameTime = level.getGameTime();
         ScenePacket.Branch branchPayload = pendingBranch;
@@ -845,7 +892,7 @@ final class ServerScene implements SceneHandle {
             boolean joined = viewers.add(player);
             short oneWayMs = latencyTracker.sampleOneWayMs(player);
             var frame = new ScenePacket.Frame(frameSeconds, approaching, quantized, sequence, gameTime,
-                    oneWayMs, playbackRate, detachedMask, epoch);
+                    oneWayMs, playbackRate, detachedMask, epoch, visualOnlyMask);
             latestFrame = frame;
 
             if (joined) {
@@ -890,7 +937,8 @@ final class ServerScene implements SceneHandle {
             var frame = new ScenePacket.Frame(lastBroadcastFrame.seconds(), lastBroadcastFrame.approaching(),
                     lastBroadcastFrame.poses(), lastBroadcastFrame.sequence(), level.getGameTime(),
                     oneWayMs, lastBroadcastFrame.playbackRate(), lastBroadcastFrame.detachedMask(),
-                    Math.max(lastBroadcastFrame.epoch(), eventLedger.epoch()));
+                    Math.max(lastBroadcastFrame.epoch(), eventLedger.epoch()),
+                    lastBroadcastFrame.visualOnlyMask());
             deltaCodec.shouldTransmit(player.getUUID(), frame, true);
             sendFullLateJoinState(player, frame);
             SceneDiagnostics.recordFrameSent();
@@ -1283,6 +1331,7 @@ final class ServerScene implements SceneHandle {
         Vec3 lastSafePos;
         double terrainLiftY;
         boolean detached;
+        boolean visualOnly;
 
         Role(int index, SceneDefinition.Participant participant, Entity entity, Role previous) {
             this.index = index;
@@ -1301,6 +1350,7 @@ final class ServerScene implements SceneHandle {
                 this.leases.addAll(previous.leases);
                 previous.leases.clear();
                 this.detached = previous.detached;
+                this.visualOnly = previous.visualOnly;
                 this.terrainLiftY = previous.terrainLiftY;
                 if (previous.lastSafePos != null) this.lastSafePos = previous.lastSafePos;
             }

@@ -172,6 +172,7 @@ Returned by `InteractiveScenes.play(...)` and `ClientScenes.playLocal(...)`:
 - **Pose Rewind & Dynamic Participants**: `SceneHandle.sampleRewoundPose(role, rewindSeconds)` queries finite-horizon server history; `SceneHandle.addParticipant(role, binding)` binds/reattaches participants mid-scene.
 - **Composite Scenes & Hot Reload**: `InteractiveScenes.playComposite(...)` runs `SceneComposition.sequence(...)`, `parallel(...)`, or `nested(...)` graphs; `InteractiveScenes.reload(owner, file)` migrates compatible running scenes live.
 - **Lock-Free Render Snapshots, Diagnostics & Capabilities**: `ClientScenes.snapshot(entityId)` reads composed immutable `RenderPoseSnapshot`s; `InteractiveScenes.diagnostics()` reports runtime metrics; `SceneCapabilities` & `ExternalPoseBridgeRegistry` provide zero-reflection cross-library SPIs.
+- **Finisher Corpse Visual Pose Hold (`0.4.1+hotfix3`)**: `SceneRecovery.Action.HOLD_VISUAL_POSE` & `SceneRecovery.Policy.holdVisualPoseOnDeath(role, releaseMarkers...)` keep real damage, death, XP, and loot drops unmodified on the server while holding the victim's client-side final pose (suppressing vanilla death-tilt and surviving entity removal) until a configured ragdoll marker, `SceneHandle.detachRole(role)`, or scene completion.
 
 ---
 

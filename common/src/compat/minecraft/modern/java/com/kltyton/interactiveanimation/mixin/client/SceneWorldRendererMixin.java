@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.block.BlockModelRenderState;
 import net.minecraft.client.renderer.block.BlockModelResolver;
 import net.minecraft.client.renderer.block.model.BlockDisplayContext;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -49,6 +50,10 @@ abstract class SceneWorldRendererMixin {
                 }
                 var renderState = dispatcher.extractEntity(entity, partialTick);
                 ((SceneRenderState) renderState).interactiveAnimation$actor(actor);
+                if (actor.suppressDeathFlip() && renderState instanceof LivingEntityRenderState living && living.deathTime > 0.0F) {
+                    living.deathTime = 0.0F;
+                    living.hasRedOverlay = false;
+                }
                 dispatcher.submit(renderState, camera, offset.x, offset.y, offset.z, poses, output);
                 continue;
             }

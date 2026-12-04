@@ -30,6 +30,10 @@ abstract class ActorRenderDispatcherMixin {
         sceneState.interactiveAnimation$entityId(entity.getId());
         sceneState.interactiveAnimation$entityScale(com.kltyton.interactiveanimation.scene.compat.EntityMetricsCompat.entityScale(entity));
         if (actor == null) return;
+        if (actor.suppressDeathFlip() && state instanceof LivingEntityRenderState living && living.deathTime > 0.0F) {
+            living.deathTime = 0.0F;
+            living.hasRedOverlay = false;
+        }
         state.x = actor.pose().position().x;
         state.y = actor.pose().position().y;
         state.z = actor.pose().position().z;
