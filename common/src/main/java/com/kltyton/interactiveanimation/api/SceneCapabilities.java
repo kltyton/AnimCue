@@ -1,7 +1,9 @@
 package com.kltyton.interactiveanimation.api;
 
 import com.kltyton.interactiveanimation.api.compat.ExternalPoseBridgeRegistry;
+import com.kltyton.interactiveanimation.api.compat.TimeScaleRegistry;
 import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
+import net.minecraft.world.entity.Entity;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,10 @@ public final class SceneCapabilities {
     /** Built-in capability token for querying moving reference frames (A13/C04). */
     public static final Token<Object, WorldFrameRegistry.ReferenceFrame> WORLD_FRAME =
             token("interactive_animation:world_frame", Object.class, WorldFrameRegistry.ReferenceFrame.class);
+
+    /** Built-in capability token for querying per-entity local time scale (A05/C05). */
+    public static final Token<Void, Double> TIME_SCALE =
+            token("interactive_animation:time_scale", Void.class, Double.class);
 
     private SceneCapabilities() {}
 
@@ -86,9 +92,12 @@ public final class SceneCapabilities {
                 }
             }
         }
-        // Built-in default resolution for DIAGNOSTICS
+        // Built-in default resolutions
         if (token == DIAGNOSTICS) {
             return Optional.of((T) SceneDiagnostics.snapshot());
+        }
+        if (token == TIME_SCALE && target instanceof Entity entity) {
+            return Optional.of((T) Double.valueOf(TimeScaleRegistry.resolve(entity)));
         }
         return Optional.empty();
     }

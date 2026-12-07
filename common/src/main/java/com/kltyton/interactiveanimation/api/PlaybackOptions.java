@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.ToDoubleFunction;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
@@ -184,6 +185,27 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
         return withAdvanced(advanced.withPlanner(plan));
     }
 
+    /**
+     * Configures the initial per-scene local playback rate multiplier ({@code 1.0} = normal, {@code 0.0} = paused/hitstop).
+     * Mutable at runtime via {@link SceneHandle#setPlaybackRate(double)} and preserved across {@code branchTo}.
+     */
+    public PlaybackOptions playbackRate(double rate) {
+        return withAdvanced(advanced.withPlaybackRate(rate));
+    }
+
+    /**
+     * Configures a dynamic per-tick local time-scale provider evaluated against the running {@link SceneHandle}.
+     * Composes multiplicatively with {@link #playbackRate(double)} and the host world clock, and is preserved
+     * across {@link SceneHandle#branchTo(SceneId, SceneBranch.Transition)}.
+     *
+     * <p>Use {@link com.kltyton.interactiveanimation.api.compat.TimeScaleRegistry#forRole(String)} or
+     * {@link com.kltyton.interactiveanimation.api.compat.TimeScaleRegistry#forAllParticipants()} to follow
+     * cross-mod entity time dilation without hard coupling.</p>
+     */
+    public PlaybackOptions timeScale(ToDoubleFunction<SceneHandle> provider) {
+        return withAdvanced(advanced.withTimeScaleProvider(provider));
+    }
+
     private PlaybackOptions withAdvanced(Advanced next) {
         return new PlaybackOptions(snapWithoutTransition, checkApproachPath, alignmentTolerance, lockDrivenMovement,
                 pauseSubjectAi, lockAttack, lockInteraction, camera, carrier, alignment, marker, sound, particle, next);
@@ -218,7 +240,9 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
                            SceneLayer.Config layer,
                            WorldMotionCorrector.Policy worldMotion,
                            TickRateClock.Mode clockMode,
-                           ScenePlanner.Plan planner) {
+                           ScenePlanner.Plan planner,
+                           double playbackRate,
+                           ToDoubleFunction<SceneHandle> timeScaleProvider) {
         public static final Advanced DEFAULT = new Advanced(
                 SceneRecovery.Policy.DEFAULT,
                 ignored -> {},
@@ -239,7 +263,36 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
                 SceneLayer.Config.BASE,
                 WorldMotionCorrector.Policy.DISABLED,
                 TickRateClock.Mode.TICK_RATE_AWARE,
-                ScenePlanner.Plan.DISABLED);
+                ScenePlanner.Plan.DISABLED,
+                1.0,
+                null);
+
+        /** Backward-compatible 0.4.1 constructor. */
+        public Advanced(SceneRecovery.Policy recoveryPolicy,
+                        Consumer<SceneRecovery.Event> recoveryHandler,
+                        SceneBlend.Config blendOverride,
+                        Map<String, TargetAnchor.Provider> anchorProviders,
+                        Map<String, List<MotionWarp.Window>> roleWarpWindows,
+                        Map<String, List<IkConstraint.Spec>> roleIkConstraints,
+                        Map<String, Predicate<SceneBranch.Context>> branchConditions,
+                        Consumer<SceneBranch.Event> branchHandler,
+                        SceneBranch.SubjectSwitcher branchSubjectSwitcher,
+                        double latencyCompensationScale,
+                        ScenePriority.Config priority,
+                        SpatialPlacementSolver.Options smartRelocate,
+                        UUID predictionId,
+                        SceneStateMachine.Definition stateMachineOverride,
+                        Consumer<SceneStateMachine.QteEvent> qteHandler,
+                        boolean groundSnap,
+                        SceneLayer.Config layer,
+                        WorldMotionCorrector.Policy worldMotion,
+                        TickRateClock.Mode clockMode,
+                        ScenePlanner.Plan planner) {
+            this(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
+                    branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
+                    priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
+                    layer, worldMotion, clockMode, planner, 1.0, null);
+        }
 
         /** Backward-compatible 0.3.x / 0.4.0 constructor. */
         public Advanced(SceneRecovery.Policy recoveryPolicy,
@@ -299,6 +352,7 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
             worldMotion = worldMotion == null ? WorldMotionCorrector.Policy.DISABLED : worldMotion;
             clockMode = clockMode == null ? TickRateClock.Mode.TICK_RATE_AWARE : clockMode;
             planner = planner == null ? ScenePlanner.Plan.DISABLED : planner;
+            playbackRate = TickRateClock.validateTimeScale(playbackRate);
         }
 
         private static <T> Map<String, List<T>> copyListMap(Map<String, List<T>> input) {
@@ -312,14 +366,14 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
             return new Advanced(policy, handler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withBlend(SceneBlend.Config blend) {
             return new Advanced(recoveryPolicy, recoveryHandler, blend, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withAnchorProvider(String id, TargetAnchor.Provider provider) {
@@ -329,7 +383,7 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, next, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withWarpWindow(String role, MotionWarp.Window window) {
@@ -340,7 +394,7 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, next, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withIkConstraint(String role, IkConstraint.Spec constraint) {
@@ -351,7 +405,7 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, next,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withBranchCondition(String key, Predicate<SceneBranch.Context> predicate) {
@@ -361,98 +415,112 @@ public record PlaybackOptions(boolean snapWithoutTransition, boolean checkApproa
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     next, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withBranchHandler(Consumer<SceneBranch.Event> handler) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, handler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withBranchSubjectSwitcher(SceneBranch.SubjectSwitcher switcher) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, switcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withLatencyCompensationScale(double scale) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, scale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withPriority(ScenePriority.Config nextPriority) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     nextPriority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withSmartRelocate(SpatialPlacementSolver.Options relocate) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, relocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withPredictionId(UUID nextPredictionId) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, nextPredictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withStateMachine(SceneStateMachine.Definition machine) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, machine, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withQteHandler(Consumer<SceneStateMachine.QteEvent> handler) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, handler, groundSnap,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withGroundSnap(boolean enabled) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, enabled,
-                    layer, worldMotion, clockMode, planner);
+                    layer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withLayer(SceneLayer.Config nextLayer) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    nextLayer, worldMotion, clockMode, planner);
+                    nextLayer, worldMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withWorldMotion(WorldMotionCorrector.Policy nextMotion) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, nextMotion, clockMode, planner);
+                    layer, nextMotion, clockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withClockMode(TickRateClock.Mode nextClockMode) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, nextClockMode, planner);
+                    layer, worldMotion, nextClockMode, planner, playbackRate, timeScaleProvider);
         }
 
         public Advanced withPlanner(ScenePlanner.Plan nextPlanner) {
             return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
                     branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
                     priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
-                    layer, worldMotion, clockMode, nextPlanner);
+                    layer, worldMotion, clockMode, nextPlanner, playbackRate, timeScaleProvider);
+        }
+
+        public Advanced withPlaybackRate(double nextRate) {
+            return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
+                    branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
+                    priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
+                    layer, worldMotion, clockMode, planner, nextRate, timeScaleProvider);
+        }
+
+        public Advanced withTimeScaleProvider(ToDoubleFunction<SceneHandle> nextProvider) {
+            return new Advanced(recoveryPolicy, recoveryHandler, blendOverride, anchorProviders, roleWarpWindows, roleIkConstraints,
+                    branchConditions, branchHandler, branchSubjectSwitcher, latencyCompensationScale,
+                    priority, smartRelocate, predictionId, stateMachineOverride, qteHandler, groundSnap,
+                    layer, worldMotion, clockMode, planner, playbackRate, nextProvider);
         }
     }
 }

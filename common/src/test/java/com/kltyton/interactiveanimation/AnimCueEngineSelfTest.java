@@ -25,6 +25,7 @@ import com.kltyton.interactiveanimation.api.SceneTransaction;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
 import com.kltyton.interactiveanimation.api.compat.ExternalPoseBridgeRegistry;
+import com.kltyton.interactiveanimation.api.compat.TimeScaleRegistry;
 import com.kltyton.interactiveanimation.api.compat.WorldFrameRegistry;
 import com.kltyton.interactiveanimation.api.molang.MolangContext;
 import com.kltyton.interactiveanimation.api.molang.MolangRegistry;
@@ -130,6 +131,7 @@ public final class AnimCueEngineSelfTest {
         testBoneMasksLayerCompositorAndSceneComposition();
         testReloadMigrationDisplayVanillaRigCameraAndExternalPose();
         testCommonEcosystemContractsAndPerfBudget();
+        testLocalTimeScaleAndDynamicPlaybackRate();
         System.out.println("ALL_TESTS_PASSED count=" + passed);
     }
 
@@ -1660,9 +1662,155 @@ public final class AnimCueEngineSelfTest {
         pass("CommonEcosystemContractsAndPerfBudget");
     }
 
+    private static void testLocalTimeScaleAndDynamicPlaybackRate() {
+        // 1. TickRateClock dual-axis separation: host TickRate × scene local time scale + zero-lag preview
+        TickRateClock slowedClock = new TickRateClock(TickRateClock.Mode.TICK_RATE_AWARE, 0.0);
+        TickRateClock normalClock = new TickRateClock(TickRateClock.Mode.TICK_RATE_AWARE, 0.0);
+
+        // Frame-0 preview records live slow-mo rate without advancing elapsedSeconds
+        float frame0Rate = slowedClock.previewEffectiveRate(20.0F, false, false, 0.4);
+        assertNear(0.4, frame0Rate, 1e-6, "Frame-0 preview must report live 0.4x rate");
+        assertNear(0.0, slowedClock.elapsedSeconds(), 1e-6, "Frame-0 preview must not advance elapsedSeconds");
+
+        // Slowed scene (0.4x) vs unaffected concurrent scene (1.0x) on a normal 20 TPS server
+        double dtSlow1 = slowedClock.advance(20.0F, false, false, 50_000_000L, 0.4);
+        double dtNorm1 = normalClock.advance(20.0F, false, false, 50_000_000L, 1.0);
+        assertNear(0.02, dtSlow1, 1e-6, "0.4x local scale advances 0.02s per 20 TPS tick");
+        assertNear(0.4, slowedClock.effectivePlaybackRate(), 1e-6, "0.4x effective playback rate");
+        assertNear(0.05, dtNorm1, 1e-6, "Unrelated concurrent scene remains strictly at 1.0x");
+
+        // Hitstop / local pause (0.0x) preserves exact phase without freezing host world
+        double dtPause = slowedClock.advance(20.0F, false, false, 100_000_000L, 0.0);
+        assertNear(0.0, dtPause, 1e-6, "0.0x hitstop pauses scene progression");
+        assertNear(0.0, slowedClock.effectivePlaybackRate(), 1e-6, "0.0x reports zero effective rate");
+        assertNear(0.02, slowedClock.elapsedSeconds(), 1e-6, "Phase preserved identically across hitstop");
+
+        // Smooth resume (0.0x -> 1.0x) and haste (2.0x) continue monotonically from exact phase
+        double dtResume = slowedClock.advance(20.0F, false, false, 150_000_000L, 1.0);
+        assertNear(0.05, dtResume, 1e-6, "Resume restores 0.05s/tick");
+        assertNear(0.07, slowedClock.elapsedSeconds(), 1e-6, "Phase continues monotonically after resume");
+        double dtHaste = slowedClock.advance(20.0F, false, false, 200_000_000L, 2.0);
+        assertNear(0.10, dtHaste, 1e-6, "2.0x haste advances 0.10s/tick");
+        assertNear(0.17, slowedClock.elapsedSeconds(), 1e-6, "Phase advances to 0.17s");
+
+        // Multiplicative composition with host /tick rate 10 (0.5 host × 0.4 local = 0.2 effective)
+        slowedClock.advance(10.0F, false, false, 300_000_000L, 0.4);
+        assertNear(0.2, slowedClock.effectivePlaybackRate(), 1e-6, "Host 0.5x × local 0.4x == 0.2x effective rate");
+        assertNear(0.0, slowedClock.advance(10.0F, true, false, 400_000_000L, 0.4), 1e-6, "Host /tick freeze overrides local scale");
+
+        // Validation & defensive provider sanitization
+        assertThrows(() -> TickRateClock.validateTimeScale(-0.1), "Negative explicit playbackRate rejected");
+        assertThrows(() -> TickRateClock.validateTimeScale(Double.NaN), "NaN explicit playbackRate rejected");
+        assertNear(1.0, TickRateClock.sanitizeProviderScale(Double.NaN), 1e-6, "NaN provider output neutralized to 1.0");
+        assertNear(1.0, TickRateClock.sanitizeProviderScale(-2.0), 1e-6, "Negative provider output neutralized to 1.0");
+        assertNear(TickRateClock.MAX_TIME_SCALE, TickRateClock.sanitizeProviderScale(999.0), 1e-6, "Excessive scale clamped");
+
+        // 2. PlaybackOptions fluent API + backward compatibility
+        PlaybackOptions slowedOpts = PlaybackOptions.DEFAULT
+                .playbackRate(0.4)
+                .timeScale(scene -> 0.5);
+        assertNear(0.4, slowedOpts.advanced().playbackRate(), 1e-6, "PlaybackOptions.playbackRate stored");
+        assertTrue(slowedOpts.advanced().timeScaleProvider() != null, "PlaybackOptions.timeScale stored");
+        assertNear(1.0, PlaybackOptions.DEFAULT.advanced().playbackRate(), 1e-6, "Default playbackRate remains 1.0");
+        assertThrows(() -> PlaybackOptions.DEFAULT.playbackRate(-1.0), "PlaybackOptions rejects negative rate");
+
+        // 3. TimeScaleRegistry & reusable role/participant factories (null/safe guards)
+        TimeScaleRegistry.clear();
+        assertNear(1.0, TimeScaleRegistry.resolve(null), 1e-6, "Null entity resolves neutral 1.0");
+        assertNear(1.0, TimeScaleRegistry.forRole("receiver").applyAsDouble(new FakeHandle(
+                new SceneId("test:ts.json", "anim.a"))), 1e-6, "Unbound role resolves neutral 1.0");
+        assertNear(1.0, TimeScaleRegistry.forAllParticipants().applyAsDouble(new FakeHandle(
+                new SceneId("test:ts.json", "anim.a"))), 1e-6, "Empty participant set resolves neutral 1.0");
+        TimeScaleRegistry.register("test:slow", 50, e -> 0.5);
+        TimeScaleRegistry.register("test:broken", 100, e -> { throw new RuntimeException("boom"); });
+        assertTrue(TimeScaleRegistry.providerCount() == 2, "TimeScaleRegistry registered 2 providers");
+        TimeScaleRegistry.unregister("test:broken");
+        assertTrue(TimeScaleRegistry.providerCount() == 1, "TimeScaleRegistry unregistered provider");
+        TimeScaleRegistry.clear();
+
+        // 4. ClientTimelineCompensator strict monotonicity on sharp slow-mo / hitstop entry with RTT lead
+        ClientTimelineCompensator comp = new ClientTimelineCompensator(2.0, 1.0, 0.15);
+        assertTrue(!comp.onAuthoritativeFrame(1, 0.50, false, (short) 60, 1.0F), "Initial frame no snap");
+        assertNear(0.56, comp.renderedSeconds(), 1e-6, "Initial lead puts renderedSeconds at 0.56s");
+        // Hit lands: server drops rate 1.0 -> 0.0 (hitstop) at serverSeconds=0.52 (lead shrinks to 0 -> target=0.52 < 0.56)
+        boolean hitstopSnap = comp.onAuthoritativeFrame(2, 0.52, false, (short) 60, 0.0F);
+        assertTrue(!hitstopSnap, "Hitstop entry with small RTT lead delta must NOT snap");
+        assertNear(0.56, comp.renderedSeconds(), 1e-6, "Hitstop entry must hold phase without backward twitch");
+        comp.advanceTick(0.05);
+        assertNear(0.56, comp.renderedSeconds(), 1e-6, "Paused tick keeps renderedSeconds strictly steady");
+        // Transition to 0.1x slow-motion: shrinking extrapolation horizon must NEVER rewind renderedSeconds
+        comp.onAuthoritativeFrame(3, 0.53, false, (short) 60, 0.1F);
+        double beforeSlowTick = comp.renderedSeconds();
+        comp.advanceTick(0.05);
+        assertTrue(comp.renderedSeconds() >= beforeSlowTick - 1e-9,
+                "Slow-mo entry must remain monotonic: before=" + beforeSlowTick + " after=" + comp.renderedSeconds());
+        assertTrue(comp.sampleSeconds(0.5F) >= comp.renderedSeconds() - 1e-9,
+                "Sub-tick sampleSeconds must remain monotonic during slow-mo");
+        // Recovery back to 1.0x smoothly tracks forward
+        comp.onAuthoritativeFrame(4, 0.58, false, (short) 60, 1.0F);
+        double beforeResumeTick = comp.renderedSeconds();
+        comp.advanceTick(0.05);
+        assertTrue(comp.renderedSeconds() > beforeResumeTick + 0.04,
+                "Recovery to 1.0x resumes normal forward progression");
+
+        // 5. DeltaFrameCodec immediate rate transmission + stale-safe heartbeat during pause
+        DeltaFrameCodec codec = new DeltaFrameCodec(1.0e-5, 0.04, 1.0e-4, 3);
+        UUID viewer = UUID.randomUUID();
+        List<BoneTrack.Pose> pose = List.of(BoneTrack.IDENTITY);
+        assertTrue(codec.shouldTransmit(viewer, new ScenePacket.Frame(0.20, false, pose, 1, 10L, (short) 0, 1.0F, 0L), false), "Initial");
+        assertTrue(codec.shouldTransmit(viewer, new ScenePacket.Frame(0.22, false, pose, 2, 11L, (short) 0, 0.4F, 0L), false), "1.0 -> 0.4 transmits immediately");
+        assertTrue(codec.shouldTransmit(viewer, new ScenePacket.Frame(0.22, false, pose, 3, 12L, (short) 0, 0.0F, 0L), false), "0.4 -> 0.0 transmits immediately");
+        assertTrue(!codec.shouldTransmit(viewer, new ScenePacket.Frame(0.22, false, pose, 4, 13L, (short) 0, 0.0F, 0L), false), "Paused tick 1 suppressed");
+        assertTrue(!codec.shouldTransmit(viewer, new ScenePacket.Frame(0.22, false, pose, 5, 14L, (short) 0, 0.0F, 0L), false), "Paused tick 2 suppressed");
+        assertTrue(!codec.shouldTransmit(viewer, new ScenePacket.Frame(0.22, false, pose, 6, 15L, (short) 0, 0.0F, 0L), false), "Paused tick 3 suppressed");
+        assertTrue(codec.shouldTransmit(viewer, new ScenePacket.Frame(0.22, false, pose, 7, 16L, (short) 0, 0.0F, 0L), false), "Paused heartbeat transmits before stale timeout");
+        assertTrue(codec.shouldTransmit(viewer, new ScenePacket.Frame(0.27, false, pose, 8, 17L, (short) 0, 1.0F, 0L), false), "0.0 -> 1.0 resume transmits immediately");
+
+        // 6. CompositeSceneRuntime delay scaling & child handle rate propagation
+        SceneId parentId = new SceneId("test:comp_rate.json", "animation.parent");
+        SceneId childId = new SceneId("test:comp_rate.json", "animation.child");
+        List<FakeHandle> compHandles = new ArrayList<>();
+        CompositeSceneRuntime compRt = new CompositeSceneRuntime(
+                SceneComposition.nested(
+                        SceneComposition.Step.of(parentId),
+                        List.of(SceneComposition.Step.layered("child", childId, SceneLayer.Config.upperBodyOverlay(1, 1.0F), 0.10))),
+                null, null, PlaybackOptions.DEFAULT.playbackRate(0.5),
+                (subj, id, bind, opts) -> {
+                    FakeHandle h = new FakeHandle(id);
+                    h.rate = opts.advanced().playbackRate();
+                    compHandles.add(h);
+                    return h;
+                });
+        compRt.start();
+        assertTrue(compHandles.size() == 1 && Math.abs(compHandles.get(0).rate - 0.5) < 1e-6, "Parent inherits 0.5x rate");
+        compRt.tick(0.10); // 0.10 * 0.5 = 0.05s < 0.10s delay -> child must NOT launch yet!
+        assertTrue(compHandles.size() == 1, "Slowed 0.5x composite delays child launch proportionally");
+        compRt.setPlaybackRate(0.25);
+        assertNear(0.25, compHandles.get(0).rate, 1e-6, "Composite.setPlaybackRate propagates to active child handles");
+        compRt.tick(0.20); // 0.05 + 0.20 * 0.25 = 0.10s -> child launches with overridden 0.25x rate!
+        assertTrue(compHandles.size() == 2 && Math.abs(compHandles.get(1).rate - 0.25) < 1e-6,
+                "Newly launched composite child receives updated 0.25x rate");
+
+        // 7. SceneStateMachineRuntime pause (dt=0.0) does not advance elapsed or QTE hold timers
+        var holdQte = new SceneStateMachine.QteWindow("hold", "guard", SceneStateMachine.QteMode.HOLD_DURATION,
+                0.0, 2.0, 0.2, "ok", "fail", 0.1, SceneBlend.Curve.LINEAR);
+        var holdState = new SceneStateMachine.StateNode("hold", parentId, SceneStateMachine.PlaybackMode.ONCE,
+                0, 1.0, List.of(holdQte), List.of());
+        var fsm = new SceneStateMachineRuntime(new SceneStateMachine.Definition("hold", Map.of("hold", holdState)));
+        fsm.onClientInput("guard", SceneClientPacket.InputAction.HOLD, 0.1);
+        fsm.tick(0.0, 0.1, null, Map.of());
+        assertNear(0.0, fsm.stateElapsedSeconds(), 1e-6, "Paused tick (dt=0) does not advance FSM elapsedSeconds");
+        assertNear(0.0, fsm.qteProgress("hold"), 1e-6, "Paused tick (dt=0) does not advance QTE hold progress");
+        fsm.tick(0.02, 0.12, null, Map.of());
+        assertNear(0.02, fsm.stateElapsedSeconds(), 1e-6, "Slowed tick (dt=0.02) scales FSM elapsedSeconds");
+        assertNear(0.02, fsm.qteProgress("hold"), 1e-6, "Slowed tick (dt=0.02) scales QTE hold progress");
+        pass("LocalTimeScaleAndDynamicPlaybackRate");
+    }
+
     private static final class FakeHandle implements SceneHandle {
         final SceneId id;
         State state = State.PLAYING;
+        double rate = 1.0;
         FakeHandle(SceneId id) { this.id = id; }
         @Override public State state() { return state; }
         @Override public SceneId sceneId() { return id; }
@@ -1671,6 +1819,8 @@ public final class AnimCueEngineSelfTest {
         @Override public void cancel() { this.state = State.CANCELLED; }
         @Override public void useWorldCoordinates(String role) {}
         @Override public void follow(String role, net.minecraft.world.entity.Entity carrier) {}
+        @Override public void setPlaybackRate(double nextRate) { this.rate = nextRate; }
+        @Override public double playbackRate() { return rate; }
     }
 
     private static void pass(String name) {

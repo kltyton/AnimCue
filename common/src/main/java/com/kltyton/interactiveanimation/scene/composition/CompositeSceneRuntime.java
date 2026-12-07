@@ -6,6 +6,7 @@ import com.kltyton.interactiveanimation.api.SceneComposition;
 import com.kltyton.interactiveanimation.api.SceneHandle;
 import com.kltyton.interactiveanimation.api.SceneId;
 import com.kltyton.interactiveanimation.api.SceneSubject;
+import com.kltyton.interactiveanimation.scene.network.TickRateClock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -35,6 +36,8 @@ public final class CompositeSceneRuntime implements SceneComposition.Handle {
     private Status status = Status.RUNNING;
     private double elapsedSeconds;
     private int sequenceIndex;
+    private double playbackRate;
+    private boolean rateOverridden;
 
     public CompositeSceneRuntime(SceneComposition.Plan plan,
                                  SceneSubject defaultSubject,
@@ -45,6 +48,7 @@ public final class CompositeSceneRuntime implements SceneComposition.Handle {
         this.defaultSubject = defaultSubject;
         this.defaultBindings = defaultBindings;
         this.defaultOptions = defaultOptions == null ? PlaybackOptions.DEFAULT : defaultOptions;
+        this.playbackRate = this.defaultOptions.advanced().playbackRate();
         this.launcher = Objects.requireNonNull(launcher, "launcher");
         int n = plan.steps().size();
         this.launched = new boolean[n];
@@ -57,11 +61,11 @@ public final class CompositeSceneRuntime implements SceneComposition.Handle {
         tick(0.0);
     }
 
-    /** Advances the composite graph by {@code deltaSeconds}. */
+    /** Advances the composite graph by {@code deltaSeconds} scaled by {@link #playbackRate()}. */
     public void tick(double deltaSeconds) {
         if (status != Status.RUNNING) return;
         if (Double.isFinite(deltaSeconds) && deltaSeconds > 0.0) {
-            elapsedSeconds += deltaSeconds;
+            elapsedSeconds += deltaSeconds * playbackRate;
         }
         switch (plan.mode()) {
             case SEQUENCE -> tickSequence();
@@ -181,6 +185,9 @@ public final class CompositeSceneRuntime implements SceneComposition.Handle {
         Bindings bindings = step.bindingsOverride() != null ? step.bindingsOverride() : defaultBindings;
         PlaybackOptions baseOpts = step.optionsOverride() != null ? step.optionsOverride() : defaultOptions;
         PlaybackOptions opts = baseOpts.layer(step.layer());
+        if (rateOverridden && step.optionsOverride() == null) {
+            opts = opts.playbackRate(playbackRate);
+        }
         try {
             SceneHandle handle = launcher.launch(subject, step.sceneId(), bindings, opts);
             handles[index] = handle;
@@ -254,5 +261,28 @@ public final class CompositeSceneRuntime implements SceneComposition.Handle {
         if (status != Status.RUNNING) return;
         cancelHandles();
         status = Status.CANCELLED;
+    }
+
+    @Override
+    public void setPlaybackRate(double rate) {
+        if (status != Status.RUNNING) {
+            throw new IllegalStateException("The composite scene has ended");
+        }
+        this.playbackRate = TickRateClock.validateTimeScale(rate);
+        this.rateOverridden = true;
+        for (SceneHandle h : handles) {
+            if (h != null && h.state() != SceneHandle.State.FINISHED && h.state() != SceneHandle.State.CANCELLED) {
+                try {
+                    h.setPlaybackRate(this.playbackRate);
+                } catch (UnsupportedOperationException | IllegalStateException ignored) {
+                    // Tolerate custom or already-closed handles.
+                }
+            }
+        }
+    }
+
+    @Override
+    public double playbackRate() {
+        return playbackRate;
     }
 }

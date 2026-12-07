@@ -73,13 +73,22 @@ public final class ClientTimelineCompensator {
             this.initialized = true;
             return false;
         }
-        // When frozen (rate == 0.0, e.g. /tick freeze + /tick step 1), immediately reflect stepped timestamps.
+        // When paused/frozen (rate == 0.0, e.g. hitstop or /tick freeze + /tick step):
+        // immediately reflect forward steps, hold steady if slightly ahead from shrinking latency lead
+        // (preventing a backward twitch on slow-mo/hitstop entry), and snap only on large desyncs.
+        double dynamicSnap = SNAP_THRESHOLD_SECONDS + Math.min(0.15, smoothedJitterSeconds);
         if (this.playbackRate <= 1.0e-4) {
-            this.renderedSeconds = clampedTarget;
+            if (clampedTarget >= renderedSeconds) {
+                this.renderedSeconds = clampedTarget;
+                return false;
+            }
+            if ((renderedSeconds - clampedTarget) > dynamicSnap) {
+                this.renderedSeconds = clampedTarget;
+                return true;
+            }
             return false;
         }
         double drift = targetSeconds - renderedSeconds;
-        double dynamicSnap = SNAP_THRESHOLD_SECONDS + Math.min(0.15, smoothedJitterSeconds);
         if (Math.abs(drift) > dynamicSnap) {
             renderedSeconds = targetSeconds;
             return true;
@@ -91,8 +100,11 @@ public final class ClientTimelineCompensator {
     public void advanceTick(double deltaSeconds) {
         ticksSinceLastPacket++;
         if (!initialized || deltaSeconds <= 0.0) return;
-        if (approaching || playbackRate <= 1.0e-4) {
+        if (approaching) {
             renderedSeconds = targetSeconds;
+            return;
+        }
+        if (playbackRate <= 1.0e-4) {
             return;
         }
         double drift = targetSeconds - renderedSeconds;
@@ -102,9 +114,10 @@ public final class ClientTimelineCompensator {
             double adjust = Math.max(-MAX_RATE_ADJUST, Math.min(MAX_RATE_ADJUST, drift * PROPORTIONAL_GAIN));
             rateMultiplier = 1.0 + adjust;
         }
-        double maxAllowed = Math.min(sceneLength, targetSeconds + maxExtrapolationSeconds * playbackRate);
+        // Keep renderedSeconds monotonic when playbackRate drops sharply (shrinking extrapolation horizon).
+        double cap = Math.min(sceneLength, Math.max(renderedSeconds, targetSeconds + maxExtrapolationSeconds * playbackRate));
         double next = renderedSeconds + deltaSeconds * playbackRate * rateMultiplier;
-        renderedSeconds = Math.max(0.0, Math.min(maxAllowed, next));
+        renderedSeconds = Math.max(renderedSeconds, Math.min(cap, next));
     }
 
     /** Samples sub-tick interpolated time for smooth high-FPS rendering between client ticks. */
@@ -112,8 +125,8 @@ public final class ClientTimelineCompensator {
         if (!initialized) return 0.0;
         if (approaching || playbackRate <= 1.0e-4) return renderedSeconds;
         double extrapolated = renderedSeconds + (Math.max(0.0F, Math.min(1.0F, partialTick)) * 0.05) * playbackRate;
-        double maxAllowed = Math.min(sceneLength, targetSeconds + maxExtrapolationSeconds * playbackRate);
-        return Math.max(0.0, Math.min(maxAllowed, extrapolated));
+        double cap = Math.min(sceneLength, Math.max(renderedSeconds, targetSeconds + maxExtrapolationSeconds * playbackRate));
+        return Math.max(renderedSeconds, Math.min(cap, extrapolated));
     }
 
     public void resetForBranch(double nextSceneLength, double startSeconds) {

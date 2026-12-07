@@ -65,6 +65,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -114,8 +115,11 @@ final class ServerScene implements SceneHandle {
     private ScenePacket.Start startPacket;
     private ScenePacket.Frame lastBroadcastFrame;
     private long startTick;
-    private int transitionElapsedTicks;
+    private double transitionElapsedTicks;
     private double startOffsetSeconds;
+    private double localPlaybackRate;
+    private ToDoubleFunction<SceneHandle> timeScaleProvider;
+    private boolean resetFramePending = true;
     private State state = State.APPROACHING;
     private double seconds;
     private int marker;
@@ -139,6 +143,9 @@ final class ServerScene implements SceneHandle {
         this.startTick = level.getGameTime();
         this.activePrimaryStop = subject.stop();
         this.clock = new TickRateClock(options.advanced().clockMode(), 0.0);
+        this.localPlaybackRate = options.advanced().playbackRate();
+        this.timeScaleProvider = options.advanced().timeScaleProvider();
+        this.clock.setLocalTimeScale(this.localPlaybackRate);
         this.replanner = options.advanced().planner().enabled()
                 ? new SceneReplanner(options.advanced().planner()) : null;
         this.dynamicAnchors.putAll(options.advanced().anchorProviders());
@@ -465,11 +472,28 @@ final class ServerScene implements SceneHandle {
         }
     }
 
+    private double resolveLocalTimeScale() {
+        double scale = localPlaybackRate;
+        ToDoubleFunction<SceneHandle> provider = timeScaleProvider;
+        if (provider != null && scale > 0.0) {
+            try {
+                double dynamic = provider.applyAsDouble(this);
+                if (Double.isFinite(dynamic) && dynamic >= 0.0) {
+                    scale *= Math.min(TickRateClock.MAX_TIME_SCALE, dynamic);
+                }
+            } catch (RuntimeException error) {
+                LOGGER.error("Time scale provider failed for {}", definition.id(), error);
+            }
+        }
+        return Math.max(0.0, Math.min(TickRateClock.MAX_TIME_SCALE, scale));
+    }
+
     private void tickScene() {
-        // A05: TickRate-aware clock progression
+        // A05: Host TickRate + per-scene local time-scale progression
         float tickRate = TickRateCompat.tickRate(level);
         boolean frozen = TickRateCompat.isFrozen(level);
         boolean stepping = TickRateCompat.isSteppingForward(level);
+        double activeLocalScale = resolveLocalTimeScale();
         int transition = branchDepth == 0 ? subject.transitionTicks() : 0;
 
         boolean approaching;
@@ -477,22 +501,22 @@ final class ServerScene implements SceneHandle {
         double dtSeconds = 0.0;
         if (transitionElapsedTicks < transition) {
             approaching = true;
-            blend = transition == 0 ? 1.0 : (double) transitionElapsedTicks / transition;
-            if (!frozen || stepping || options.advanced().clockMode() == TickRateClock.Mode.GAME_TICK) {
-                transitionElapsedTicks++;
+            blend = transition == 0 ? 1.0 : Math.min(1.0, transitionElapsedTicks / transition);
+            clock.previewEffectiveRate(tickRate, frozen, stepping, activeLocalScale);
+            if ((!frozen || stepping || options.advanced().clockMode() == TickRateClock.Mode.GAME_TICK)
+                    && activeLocalScale > 0.0) {
+                transitionElapsedTicks += activeLocalScale;
             }
             seconds = startOffsetSeconds;
         } else {
             approaching = false;
             blend = 1.0;
-            if (sequence > 0) {
-                dtSeconds = clock.advance(tickRate, frozen, stepping, System.nanoTime());
+            if (!resetFramePending) {
+                dtSeconds = clock.advance(tickRate, frozen, stepping, System.nanoTime(), activeLocalScale);
             } else {
+                resetFramePending = false;
                 clock.reset(startOffsetSeconds, System.nanoTime());
-                // Capture live effective rate for first frame
-                if (frozen && !stepping && options.advanced().clockMode() != TickRateClock.Mode.GAME_TICK) {
-                    clock.advance(tickRate, true, false, System.nanoTime());
-                }
+                clock.previewEffectiveRate(tickRate, frozen, stepping, activeLocalScale);
             }
             seconds = Math.min(definition.length(), clock.elapsedSeconds());
         }
@@ -645,7 +669,7 @@ final class ServerScene implements SceneHandle {
             if (stateMachineRuntime != null) {
                 var smCtx = new SceneBranch.Context(this, definition.id(), seconds, null, sceneMolangContext());
                 if (applyStateMachineDecision(stateMachineRuntime.tick(
-                        dtSeconds > 0.0 ? dtSeconds : 0.05, seconds, smCtx, options.advanced().branchConditions()))) return;
+                        dtSeconds, seconds, smCtx, options.advanced().branchConditions()))) return;
             }
             if (tryWindowBranch()) return;
             // A12: Mid-scene dynamic replanning if path blocked, hazard encountered, or better candidate emerges
@@ -668,7 +692,10 @@ final class ServerScene implements SceneHandle {
         }
 
         boolean isEnd = !approaching && seconds >= definition.length();
-        publish(seconds, approaching, poses, finalDetachedMask, finalVisualOnlyMask, clock.effectivePlaybackRate(),
+        // Re-sample live effective rate after marker/effect/FSM callbacks so same-tick slow-mo or hitstop
+        // reaches clients immediately without 1-tick overshoot.
+        float livePublishRate = clock.previewEffectiveRate(tickRate, frozen, stepping, resolveLocalTimeScale());
+        publish(seconds, approaching, poses, finalDetachedMask, finalVisualOnlyMask, livePublishRate,
                 isEnd || forceNextBroadcast || stepping);
         forceNextBroadcast = false;
         finalFrame = isEnd;
@@ -803,9 +830,10 @@ final class ServerScene implements SceneHandle {
         }
 
         this.startTick = level.getGameTime();
-        this.transitionElapsedTicks = 0;
+        this.transitionElapsedTicks = 0.0;
         this.startOffsetSeconds = Math.min(nextDef.length(), transition.startAtSeconds());
         this.clock.reset(this.startOffsetSeconds, System.nanoTime());
+        this.resetFramePending = true;
         this.seconds = this.startOffsetSeconds;
         this.marker = 0;
         this.finalFrame = false;
@@ -1068,6 +1096,36 @@ final class ServerScene implements SceneHandle {
     @Override public void cancel() { finish(State.CANCELLED, false); }
     @Override public SceneLayer.Config layer() { return options.advanced().layer(); }
     @Override public int epoch() { return eventLedger.epoch(); }
+    @Override public Set<String> roles() { return Set.copyOf(roles.keySet()); }
+
+    @Override
+    public void setPlaybackRate(double rate) {
+        if (closed()) throw new IllegalStateException("The scene has ended");
+        double validated = TickRateClock.validateTimeScale(rate);
+        if (Math.abs(this.localPlaybackRate - validated) > 1.0e-6) {
+            this.localPlaybackRate = validated;
+            this.clock.setLocalTimeScale(resolveLocalTimeScale());
+            this.forceNextBroadcast = true;
+        }
+    }
+
+    @Override
+    public double playbackRate() {
+        return localPlaybackRate;
+    }
+
+    @Override
+    public void setTimeScaleProvider(ToDoubleFunction<SceneHandle> provider) {
+        if (closed()) throw new IllegalStateException("The scene has ended");
+        this.timeScaleProvider = provider;
+        this.clock.setLocalTimeScale(resolveLocalTimeScale());
+        this.forceNextBroadcast = true;
+    }
+
+    @Override
+    public double effectivePlaybackRate() {
+        return clock.effectivePlaybackRate();
+    }
 
     @Override
     public Optional<BoneTrack.Pose> sampleRewoundPose(String role, double rewindSeconds) {
@@ -1107,9 +1165,10 @@ final class ServerScene implements SceneHandle {
             case LOOP_RESTART -> {
                 eventLedger.advanceEpoch();
                 this.startTick = level.getGameTime();
-                this.transitionElapsedTicks = 0;
+                this.transitionElapsedTicks = 0.0;
                 this.startOffsetSeconds = 0.0;
                 this.clock.reset(0.0, System.nanoTime());
+                this.resetFramePending = true;
                 this.seconds = 0.0;
                 this.marker = 0;
                 this.finalFrame = false;

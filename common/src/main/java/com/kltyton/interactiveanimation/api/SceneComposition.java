@@ -81,6 +81,19 @@ public final class SceneComposition {
         int totalStepCount();
 
         void cancel();
+
+        /**
+         * Updates the local playback rate multiplier for this composite graph's delay timers and
+         * all currently active child scenes (default unsupported for custom handles).
+         */
+        default void setPlaybackRate(double rate) {
+            throw new UnsupportedOperationException("Dynamic playback rate is not supported by this composite handle");
+        }
+
+        /** Returns the local playback rate multiplier of this composite graph (default {@code 1.0}). */
+        default double playbackRate() {
+            return 1.0;
+        }
     }
 
     private SceneComposition() {}

@@ -150,6 +150,7 @@ Returned by `InteractiveScenes.play(...)` and `ClientScenes.playLocal(...)`:
 - `void setAnchorProvider(String anchorId, TargetAnchor.Provider provider)` — Supplies a custom runtime anchor resolver.
 - `void branchTo(SceneId target, SceneBranch.Transition transition)` — Switches seamlessly to another scene on the same session UUID without releasing control leases, crossfading over `blendSeconds`.
 - `void detachRole(String role)` — Releases a single non-critical role while letting remaining participants continue.
+- `void setPlaybackRate(double rate)` / `double playbackRate()` / `double effectivePlaybackRate()` / `void setTimeScaleProvider(ToDoubleFunction<SceneHandle>)` — Dynamically adjusts or drives this scene's local time scale (`0.0` = paused/hitstop, `1.0` = normal, `(0, 1)` = slow motion, `> 1` = fast-forward) without disturbing phase, branch crossfades, keyframes, leases, or unrelated scenes; preserved across `branchTo` (`0.4.1+hotfix4`).
 
 ### Advanced `PlaybackOptions`
 
@@ -164,6 +165,7 @@ Returned by `InteractiveScenes.play(...)` and `ClientScenes.playLocal(...)`:
 | `layer(SceneLayer.Config)` | Configures bone-level ownership (`BoneMask`) and concurrent multi-scene composition (`OVERRIDE`, `MASKED_BLEND`, `ADDITIVE`) synced over the network (`0.4.1+`). |
 | `worldMotion(WorldMotionCorrector.Policy)` | Enables VoxelShape consecutive stair/slab step-up, ceiling clearance clamping, lava hazard avoidance, water buoyancy, cliff-drop protection, and bystander push-out (`0.4.1+`). |
 | `clockMode(TickRateClock.Mode)` | Selects `GAME_TICK`, `TICK_RATE_AWARE` (`/tick rate`, `/tick freeze`, `/tick step`), or `LOW_TPS_COMPENSATED` playback timing (`0.4.1+`). |
+| `playbackRate(double)` / `timeScale(ToDoubleFunction<SceneHandle>)` | Sets an initial local playback rate or per-tick dynamic time-scale provider (composes multiplicatively with the host world clock and survives `branchTo`; pair with `TimeScaleRegistry.forRole(...)` / `forAllParticipants()` for cross-mod entity slow-mo/hitstop) (`0.4.1+hotfix4`). |
 | `planner(ScenePlanner.Plan)` | Enables mid-scene obstacle/hazard path detouring and automatic candidate scene replanning (`0.4.1+`). |
 
 ### `0.4.1` Reliability, Composition & Ecosystem APIs
@@ -173,6 +175,7 @@ Returned by `InteractiveScenes.play(...)` and `ClientScenes.playLocal(...)`:
 - **Composite Scenes & Hot Reload**: `InteractiveScenes.playComposite(...)` runs `SceneComposition.sequence(...)`, `parallel(...)`, or `nested(...)` graphs; `InteractiveScenes.reload(owner, file)` migrates compatible running scenes live.
 - **Lock-Free Render Snapshots, Diagnostics & Capabilities**: `ClientScenes.snapshot(entityId)` reads composed immutable `RenderPoseSnapshot`s; `InteractiveScenes.diagnostics()` reports runtime metrics; `SceneCapabilities` & `ExternalPoseBridgeRegistry` provide zero-reflection cross-library SPIs.
 - **Finisher Corpse Visual Pose Hold (`0.4.1+hotfix3`)**: `SceneRecovery.Action.HOLD_VISUAL_POSE` & `SceneRecovery.Policy.holdVisualPoseOnDeath(role, releaseMarkers...)` keep real damage, death, XP, and loot drops unmodified on the server while holding the victim's client-side final pose (suppressing vanilla death-tilt and surviving entity removal) until a configured ragdoll marker, `SceneHandle.detachRole(role)`, or scene completion.
+- **Per-Scene Local Time Scale & Cross-Mod `TimeScaleRegistry` (`0.4.1+hotfix4`)**: Decouples per-scene/per-participant local clocks from host world `TickRateManager`. Supports imperative `SceneHandle.setPlaybackRate(double)` (and `SceneComposition.Handle.setPlaybackRate(double)`), declarative `PlaybackOptions.playbackRate(double)` / `timeScale(ToDoubleFunction<SceneHandle>)`, and zero-reflection entity time-dilation SPI `TimeScaleRegistry` (`forRole`, `forRoles`, `forEntity`, `forAllParticipants`, plus `SceneCapabilities.TIME_SCALE`), with monotonic client PLL compensation and rate-scaled branch crossfades.
 
 ---
 

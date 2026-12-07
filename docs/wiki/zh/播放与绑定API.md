@@ -150,6 +150,7 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 - `void setAnchorProvider(String anchorId, TargetAnchor.Provider provider)` — 运行时动态注入自定义目标锚点解析器。
 - `void branchTo(SceneId target, SceneBranch.Transition transition)` — 在保持当前会话 UUID 与控制权租约的前提下无缝分支切换并跨淡过渡到目标场景。
 - `void detachRole(String role)` — 将指定非关键参与者单独脱手并释放其控制权，其余参与者继续演出。
+- `void setPlaybackRate(double rate)` / `double playbackRate()` / `double effectivePlaybackRate()` / `void setTimeScaleProvider(ToDoubleFunction<SceneHandle>)` — 运行期动态更新或绑定单场景局部时间缩放（`0.0` = 顿帧暂停、`1.0` = 原速、`(0, 1)` = 慢放、`> 1` = 加速），严格保持相位、跨分支混合、关键帧幂等、控制租约与其他场景原速，并在 `branchTo` 后自动延续（`0.4.1+hotfix4`）。
 
 ### 高级播放选项（`PlaybackOptions` 链式配置）
 
@@ -165,6 +166,7 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 | `layer(SceneLayer.Config)` | 配置骨骼级控制权遮罩（`BoneMask`）与多场景联机分层叠加模式（`OVERRIDE` / `MASKED_BLEND` / `ADDITIVE`）（`0.4.1+`）。 |
 | `worldMotion(WorldMotionCorrector.Policy)` | 开启 VoxelShape 连续台阶/半砖抬升、低顶净空限制、岩浆避险、水中浮力、悬崖防跌落与旁观实体推开（`0.4.1+`）。 |
 | `clockMode(TickRateClock.Mode)` | 选择 `GAME_TICK`、`TICK_RATE_AWARE`（适配 `/tick rate`、`/tick freeze`、`/tick step`）或 `LOW_TPS_COMPENSATED` 时钟模式（`0.4.1+`）。 |
+| `playbackRate(double)` / `timeScale(ToDoubleFunction<SceneHandle>)` | 配置场景初始局部速率或每 tick 动态时间缩放提供者（与宿主世界时钟乘法复合，`branchTo` 后自动保留；可配合 `TimeScaleRegistry.forRole(...)` / `forAllParticipants()` 零耦合跟随实体慢放与顿帧）（`0.4.1+hotfix4`）。 |
 | `planner(ScenePlanner.Plan)` | 开启运行中动态避障绕行与候选场景自动重规划（`0.4.1+`）。 |
 
 ### `0.4.1` 事务可靠性、组合与生态协作 API
@@ -174,6 +176,7 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 - **场景组合与热重载迁移**：`InteractiveScenes.playComposite(...)` 执行 `SceneComposition` 顺序/并行/嵌套组合；`InteractiveScenes.reload(owner, file)` 在线迁移兼容运行中场景。
 - **无锁渲染快照、诊断与跨版本 Capability**：`ClientScenes.snapshot(entityId)` 无锁读取已合成的不可变 `RenderPoseSnapshot`；`InteractiveScenes.diagnostics()` 返回性能指标；`SceneCapabilities` 与 `ExternalPoseBridgeRegistry` 提供零反射跨库 SPI。
 - **处决死亡受方视觉姿态保留（`0.4.1+hotfix3`）**：`SceneRecovery.Action.HOLD_VISUAL_POSE` 与 `SceneRecovery.Policy.holdVisualPoseOnDeath(role, releaseMarkers...)` 在保留服务端真实伤害、死亡、经验与掉落的同时，让客户端继续显示受方最后一段收势姿态（抑制原版 90° 死亡倾倒并在实体被移除后无缝续播缓存外观），直至命中指定 ragdoll 标记、调用 `SceneHandle.detachRole(role)` 或场景结束。
+- **单场景局部时间缩放与跨模组 `TimeScaleRegistry`（`0.4.1+hotfix4`）**：将单场景/参战者局部时钟与宿主世界 `TickRateManager` 正交解耦，支持命令式 `SceneHandle.setPlaybackRate(double)`（及 `SceneComposition.Handle.setPlaybackRate(double)`）、声明式 `PlaybackOptions.playbackRate(double)` / `timeScale(ToDoubleFunction<SceneHandle>)` 与零反射实体时间膨胀 SPI `TimeScaleRegistry`（内置 `forRole`、`forRoles`、`forEntity`、`forAllParticipants` 及 `SceneCapabilities.TIME_SCALE`），同步修复客户端分支混合计时、本地场景单调时钟与 PLL 速率骤降防回跳。
 
 ---
 

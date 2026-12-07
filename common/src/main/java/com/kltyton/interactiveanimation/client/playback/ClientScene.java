@@ -33,8 +33,10 @@ import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
 import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import com.kltyton.interactiveanimation.scene.blend.PoseSnapshot;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.compat.TickRateCompat;
 import com.kltyton.interactiveanimation.scene.ik.SolvedBoneOverride;
 import com.kltyton.interactiveanimation.scene.network.ScenePacket;
+import com.kltyton.interactiveanimation.scene.network.TickRateClock;
 import com.kltyton.interactiveanimation.scene.playback.PalMoreParticleCompat;
 import com.kltyton.interactiveanimation.scene.playback.RoleMotion;
 import com.kltyton.interactiveanimation.scene.playback.SceneCollision;
@@ -51,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.ToDoubleFunction;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
@@ -75,7 +78,11 @@ public final class ClientScene implements SceneHandle {
     private SceneDefinition definition;
     private ScenePacket.Start remote;
     private SceneBlend.Config blendConfig;
-    private long start;
+    private final TickRateClock localClock;
+    private double localTransitionTicks;
+    private double localPlaybackRate = 1.0;
+    private ToDoubleFunction<SceneHandle> timeScaleProvider;
+    private boolean localResetFramePending = true;
     private double startOffsetSeconds;
     private State state = State.APPROACHING;
     private ScenePacket.Frame before;
@@ -119,7 +126,10 @@ public final class ClientScene implements SceneHandle {
         this.initialBindings = bindings;
         this.options = options;
         this.remote = null;
-        this.start = level.getGameTime();
+        this.localClock = new TickRateClock(options.advanced().clockMode(), 0.0);
+        this.localPlaybackRate = options.advanced().playbackRate();
+        this.timeScaleProvider = options.advanced().timeScaleProvider();
+        this.localClock.setLocalTimeScale(this.localPlaybackRate);
         this.activePrimaryStop = subject.stop();
         this.blendConfig = options.advanced().blendOverride() != null ? options.advanced().blendOverride() : definition.blend();
         this.staleTimeoutTicks = options.advanced().recoveryPolicy().clientStaleTimeoutTicks();
@@ -145,7 +155,7 @@ public final class ClientScene implements SceneHandle {
         this.subject = null;
         this.initialBindings = null;
         this.options = null;
-        this.start = 0;
+        this.localClock = null;
         this.blendConfig = remote.blend() != null && remote.blend().active() ? remote.blend() : definition.blend();
         this.staleTimeoutTicks = remote.clientStaleTimeoutTicks();
         this.compensator = new ClientTimelineCompensator(definition.length(), remote.latencyCompensationScale());
@@ -366,20 +376,48 @@ public final class ClientScene implements SceneHandle {
         state = frame.approaching() ? State.APPROACHING : State.PLAYING;
     }
 
+    private double resolveLocalTimeScale() {
+        double scale = localPlaybackRate;
+        ToDoubleFunction<SceneHandle> provider = timeScaleProvider;
+        if (provider != null && scale > 0.0) {
+            try {
+                double dynamic = provider.applyAsDouble(this);
+                if (Double.isFinite(dynamic) && dynamic >= 0.0) {
+                    scale *= Math.min(TickRateClock.MAX_TIME_SCALE, dynamic);
+                }
+            } catch (RuntimeException error) {
+                LOGGER.error("Client time scale provider failed for {}", definition.id(), error);
+            }
+        }
+        return Math.max(0.0, Math.min(TickRateClock.MAX_TIME_SCALE, scale));
+    }
+
+    private double activePlaybackRate() {
+        if (remote != null) {
+            if (compensator != null) return compensator.playbackRate();
+            return current != null ? current.playbackRate() : 1.0;
+        }
+        if (localClock != null) return localClock.effectivePlaybackRate();
+        return localPlaybackRate;
+    }
+
     void tick(Entity player) {
         if (closed()) return;
         if (postReleaseBlendOut) {
-            postReleaseElapsed += 0.05;
+            double rate = activePlaybackRate();
+            double blendOutRate = rate > 1.0e-4 ? rate : 1.0;
+            postReleaseElapsed += 0.05 * blendOutRate;
             if (postReleaseElapsed >= postReleaseDuration) {
                 finish(State.FINISHED);
             }
             return;
         }
-        if (crossfadeDuration > 1e-6 && crossfadeElapsed < crossfadeDuration) {
-            crossfadeElapsed += 0.05;
-        }
 
         if (remote != null) {
+            double remoteRate = Math.max(0.0, activePlaybackRate());
+            if (crossfadeDuration > 1e-6 && crossfadeElapsed < crossfadeDuration) {
+                crossfadeElapsed += 0.05 * remoteRate;
+            }
             if (compensator != null) {
                 compensator.advanceTick(0.05);
                 errorSmoother.decay(0.05);
@@ -416,11 +454,38 @@ public final class ClientScene implements SceneHandle {
             return;
         }
 
+        float tickRate = TickRateCompat.tickRate(level);
+        boolean frozen = TickRateCompat.isFrozen(level);
+        boolean stepping = TickRateCompat.isSteppingForward(level);
+        double activeLocalScale = resolveLocalTimeScale();
         int ticks = branchDepth == 0 ? subject.transitionTicks() : 0;
-        long elapsed = Math.max(0, level.getGameTime() - start);
-        boolean approaching = elapsed < ticks;
-        double blend = approaching ? (double) elapsed / ticks : 1.0;
-        double time = Math.min(definition.length(), startOffsetSeconds + Math.max(0, elapsed - ticks) / 20.0);
+        boolean approaching;
+        double blend;
+        double time;
+        if (localTransitionTicks < ticks) {
+            approaching = true;
+            blend = ticks == 0 ? 1.0 : Math.min(1.0, localTransitionTicks / ticks);
+            localClock.previewEffectiveRate(tickRate, frozen, stepping, activeLocalScale);
+            if ((!frozen || stepping || options.advanced().clockMode() == TickRateClock.Mode.GAME_TICK)
+                    && activeLocalScale > 0.0) {
+                localTransitionTicks += activeLocalScale;
+            }
+            time = startOffsetSeconds;
+        } else {
+            approaching = false;
+            blend = 1.0;
+            if (!localResetFramePending) {
+                localClock.advance(tickRate, frozen, stepping, System.nanoTime(), activeLocalScale);
+            } else {
+                localResetFramePending = false;
+                localClock.reset(startOffsetSeconds, System.nanoTime());
+                localClock.previewEffectiveRate(tickRate, frozen, stepping, activeLocalScale);
+            }
+            time = Math.min(definition.length(), localClock.elapsedSeconds());
+        }
+        if (crossfadeDuration > 1e-6 && crossfadeElapsed < crossfadeDuration) {
+            crossfadeElapsed += 0.05 * Math.max(0.0, localClock.effectivePlaybackRate());
+        }
         var poses = new ArrayList<BoneTrack.Pose>(roles.size());
         var rolePositions = new LinkedHashMap<String, Vec3>(roles.size());
         long detachedMask = 0L;
@@ -467,7 +532,8 @@ public final class ClientScene implements SceneHandle {
             poses.add(target);
             rolePositions.put(role.participant.role(), target.position());
         }
-        accept(new ScenePacket.Frame(time, approaching, poses, 0, level.getGameTime(), (short) 0, 1.0F, detachedMask, localEpoch));
+        accept(new ScenePacket.Frame(time, approaching, poses, 0, level.getGameTime(), (short) 0,
+                localClock.effectivePlaybackRate(), detachedMask, localEpoch));
         if (!approaching) {
             while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= time) {
                 var value = definition.markers().get(marker++);
@@ -590,8 +656,12 @@ public final class ClientScene implements SceneHandle {
         this.crossfadeDuration = transition.blendSeconds();
         this.crossfadeCurve = transition.curve();
         this.crossfadeElapsed = 0.0;
-        this.start = level.getGameTime();
+        this.localTransitionTicks = 0.0;
         this.startOffsetSeconds = Math.min(nextDef.length(), transition.startAtSeconds());
+        if (this.localClock != null) {
+            this.localClock.reset(this.startOffsetSeconds, System.nanoTime());
+        }
+        this.localResetFramePending = true;
         this.marker = 0;
         this.finalFrame = false;
         this.effects.reset();
@@ -770,8 +840,10 @@ public final class ClientScene implements SceneHandle {
     }
 
     private BlendEvaluator.Weights evaluateBlendWeights(String roleName, double sampleSeconds, float partialTick) {
-        double prElapsed = postReleaseBlendOut ? postReleaseElapsed + partialTick * 0.05 : 0.0;
-        double cfElapsed = crossfadeDuration > 1e-6 ? crossfadeElapsed + partialTick * 0.05 : 0.0;
+        double rate = Math.max(0.0, activePlaybackRate());
+        double prRate = rate > 1.0e-4 ? rate : 1.0;
+        double prElapsed = postReleaseBlendOut ? postReleaseElapsed + partialTick * 0.05 * prRate : 0.0;
+        double cfElapsed = crossfadeDuration > 1e-6 ? crossfadeElapsed + partialTick * 0.05 * rate : 0.0;
         return BlendEvaluator.evaluate(blendConfig, sampleSeconds, definition.length(),
                 postReleaseBlendOut, prElapsed, postReleaseDuration, postReleaseCurve,
                 outgoingRoleSnapshots.get(roleName), cfElapsed, crossfadeDuration, crossfadeCurve);
@@ -877,6 +949,31 @@ public final class ClientScene implements SceneHandle {
     @Override public int epoch() {
         return current != null ? current.epoch() : localEpoch;
     }
+    @Override public Set<String> roles() { return Set.copyOf(roles.keySet()); }
+    @Override public void setPlaybackRate(double rate) {
+        if (remote != null || closed()) {
+            throw new IllegalStateException("Only active local scenes support direct playback rate updates");
+        }
+        this.localPlaybackRate = TickRateClock.validateTimeScale(rate);
+        if (this.localClock != null) {
+            this.localClock.setLocalTimeScale(resolveLocalTimeScale());
+        }
+    }
+    @Override public double playbackRate() {
+        return remote != null ? activePlaybackRate() : localPlaybackRate;
+    }
+    @Override public void setTimeScaleProvider(ToDoubleFunction<SceneHandle> provider) {
+        if (remote != null || closed()) {
+            throw new IllegalStateException("Only active local scenes support dynamic time scale providers");
+        }
+        this.timeScaleProvider = provider;
+        if (this.localClock != null) {
+            this.localClock.setLocalTimeScale(resolveLocalTimeScale());
+        }
+    }
+    @Override public double effectivePlaybackRate() {
+        return activePlaybackRate();
+    }
     @Override public void setVariable(String name, double value) { molangVars.set(name, value); }
     @Override public double getVariable(String name) { return molangVars.get(name); }
     @Override public Map<String, AlignmentResult> alignmentResults() { return Map.copyOf(alignment); }
@@ -892,6 +989,9 @@ public final class ClientScene implements SceneHandle {
         }
         if (plan.compatibility() == SceneReloadMigrator.Compatibility.UNCHANGED) return;
         this.definition = plan.targetDefinition();
+        if (remote == null && localClock != null) {
+            localClock.reset(plan.migratedSeconds(), System.nanoTime());
+        }
         this.marker = plan.migratedMarkerIndex();
         this.effects.seek(this.definition, plan.migratedSeconds());
         this.remoteParticleIndex = 0;

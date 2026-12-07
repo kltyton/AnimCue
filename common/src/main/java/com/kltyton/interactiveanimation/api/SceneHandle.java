@@ -3,7 +3,9 @@ package com.kltyton.interactiveanimation.api;
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.ToDoubleFunction;
 import net.minecraft.world.entity.Entity;
 
 public interface SceneHandle {
@@ -96,5 +98,41 @@ public interface SceneHandle {
     /** Returns the authoritative playback epoch for this scene (incremented on branch/loop restart, C14). */
     default int epoch() {
         return 0;
+    }
+
+    /** Returns the names of roles currently defined on this scene. */
+    default Set<String> roles() {
+        return Set.of();
+    }
+
+    /**
+     * Updates this scene's local playback rate multiplier at runtime without resetting phase,
+     * branch crossfades, keyframes, or active leases ({@code 0.0} = paused/hitstop, {@code 1.0} = normal,
+     * {@code (0, 1)} = slow motion, {@code > 1} = fast-forward).
+     * Composes multiplicatively with the host world clock and any configured time-scale provider,
+     * and is preserved across {@link #branchTo(SceneId, SceneBranch.Transition)}.
+     */
+    default void setPlaybackRate(double rate) {
+        throw new UnsupportedOperationException("Dynamic playback rate is not supported by this scene handle");
+    }
+
+    /** Returns this scene's configured local playback rate multiplier (default {@code 1.0}). */
+    default double playbackRate() {
+        return 1.0;
+    }
+
+    /**
+     * Installs or replaces a dynamic per-tick time-scale provider evaluated against this handle
+     * (pass {@code null} to clear). Preserved across {@link #branchTo(SceneId, SceneBranch.Transition)}.
+     */
+    default void setTimeScaleProvider(ToDoubleFunction<SceneHandle> provider) {
+        throw new UnsupportedOperationException("Dynamic time scale providers are not supported by this scene handle");
+    }
+
+    /**
+     * Returns the live effective playback rate driving this scene (host world clock × local rate × dynamic provider).
+     */
+    default double effectivePlaybackRate() {
+        return playbackRate();
     }
 }
