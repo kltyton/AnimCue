@@ -169,6 +169,7 @@ public final class ClientScenes {
                 var scene = new ClientScene(client.level, definition, packet.start(), packet.frame(), packet.session());
                 var previous = ACTIVE.put(packet.session(), scene);
                 if (previous != null) previous.cancel();
+                scene.syncInitialEntities(client.player);
             } else if (packet.branch() != null) {
                 var scene = ACTIVE.get(packet.session());
                 if (scene != null) {

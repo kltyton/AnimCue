@@ -56,6 +56,7 @@ import java.util.Set;
 import java.util.function.ToDoubleFunction;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
@@ -105,10 +106,12 @@ public final class ClientScene implements SceneHandle {
 
     // Blending & crossfade state
     private boolean postReleaseBlendOut;
+    private double prevPostReleaseElapsed;
     private double postReleaseElapsed;
     private double postReleaseDuration;
     private SceneBlend.Curve postReleaseCurve = SceneBlend.Curve.SMOOTHSTEP;
     private final Map<String, PoseSnapshot> outgoingRoleSnapshots = new HashMap<>();
+    private double prevCrossfadeElapsed;
     private double crossfadeElapsed;
     private double crossfadeDuration;
     private SceneBlend.Curve crossfadeCurve = SceneBlend.Curve.SMOOTHSTEP;
@@ -158,7 +161,8 @@ public final class ClientScene implements SceneHandle {
         this.localClock = null;
         this.blendConfig = remote.blend() != null && remote.blend().active() ? remote.blend() : definition.blend();
         this.staleTimeoutTicks = remote.clientStaleTimeoutTicks();
-        this.compensator = new ClientTimelineCompensator(definition.length(), remote.latencyCompensationScale());
+        this.compensator = new ClientTimelineCompensator(definition.length(), remote.latencyCompensationScale(),
+                ClientTimelineCompensator.DEFAULT_MAX_EXTRAPOLATION, true);
         if (definition.participants().size() != remote.roles().size()) {
             throw new IllegalArgumentException("Client/server role count mismatch");
         }
@@ -228,6 +232,7 @@ public final class ClientScene implements SceneHandle {
         this.blendConfig = branch.blend() != null && branch.blend().active() ? branch.blend() : nextDef.blend();
         this.crossfadeDuration = branch.crossfadeSeconds();
         this.crossfadeCurve = branch.curve();
+        this.prevCrossfadeElapsed = 0.0;
         this.crossfadeElapsed = 0.0;
         this.postReleaseBlendOut = false;
 
@@ -269,7 +274,8 @@ public final class ClientScene implements SceneHandle {
         this.remote = authStart;
         this.blendConfig = authStart.blend() != null && authStart.blend().active() ? authStart.blend() : authDef.blend();
         this.staleTimeoutTicks = authStart.clientStaleTimeoutTicks();
-        this.compensator = new ClientTimelineCompensator(authDef.length(), authStart.latencyCompensationScale());
+        this.compensator = new ClientTimelineCompensator(authDef.length(), authStart.latencyCompensationScale(),
+                ClientTimelineCompensator.DEFAULT_MAX_EXTRAPOLATION, true);
         this.postReleaseBlendOut = false;
 
         roles.clear();
@@ -357,6 +363,7 @@ public final class ClientScene implements SceneHandle {
             primaryStarted = false;
         }
         postReleaseBlendOut = true;
+        prevPostReleaseElapsed = 0.0;
         postReleaseElapsed = 0.0;
         postReleaseDuration = Math.max(0.02, durationSeconds);
         postReleaseCurve = curve == null ? SceneBlend.Curve.SMOOTHSTEP : curve;
@@ -406,6 +413,7 @@ public final class ClientScene implements SceneHandle {
         if (postReleaseBlendOut) {
             double rate = activePlaybackRate();
             double blendOutRate = rate > 1.0e-4 ? rate : 1.0;
+            prevPostReleaseElapsed = postReleaseElapsed;
             postReleaseElapsed += 0.05 * blendOutRate;
             if (postReleaseElapsed >= postReleaseDuration) {
                 finish(State.FINISHED);
@@ -415,8 +423,9 @@ public final class ClientScene implements SceneHandle {
 
         if (remote != null) {
             double remoteRate = Math.max(0.0, activePlaybackRate());
+            prevCrossfadeElapsed = crossfadeElapsed;
             if (crossfadeDuration > 1e-6 && crossfadeElapsed < crossfadeDuration) {
-                crossfadeElapsed += 0.05 * remoteRate;
+                crossfadeElapsed = Math.min(crossfadeDuration, crossfadeElapsed + 0.05 * remoteRate);
             }
             if (compensator != null) {
                 compensator.advanceTick(0.05);
@@ -428,7 +437,7 @@ public final class ClientScene implements SceneHandle {
                     return;
                 }
             }
-            syncLocalPlayer(player);
+            syncDrivenEntities(player);
             if (current != null && !current.approaching()) {
                 double remoteTime = current.seconds();
                 while (marker < definition.markers().size() && definition.markers().get(marker).seconds() <= remoteTime) {
@@ -483,8 +492,9 @@ public final class ClientScene implements SceneHandle {
             }
             time = Math.min(definition.length(), localClock.elapsedSeconds());
         }
+        prevCrossfadeElapsed = crossfadeElapsed;
         if (crossfadeDuration > 1e-6 && crossfadeElapsed < crossfadeDuration) {
-            crossfadeElapsed += 0.05 * Math.max(0.0, localClock.effectivePlaybackRate());
+            crossfadeElapsed = Math.min(crossfadeDuration, crossfadeElapsed + 0.05 * Math.max(0.0, localClock.effectivePlaybackRate()));
         }
         var poses = new ArrayList<BoneTrack.Pose>(roles.size());
         var rolePositions = new LinkedHashMap<String, Vec3>(roles.size());
@@ -655,6 +665,7 @@ public final class ClientScene implements SceneHandle {
         this.blendConfig = options.advanced().blendOverride() != null ? options.advanced().blendOverride() : nextDef.blend();
         this.crossfadeDuration = transition.blendSeconds();
         this.crossfadeCurve = transition.curve();
+        this.prevCrossfadeElapsed = 0.0;
         this.crossfadeElapsed = 0.0;
         this.localTransitionTicks = 0.0;
         this.startOffsetSeconds = Math.min(nextDef.length(), transition.startAtSeconds());
@@ -680,35 +691,83 @@ public final class ClientScene implements SceneHandle {
         tick(null);
     }
 
-    private void syncLocalPlayer(Entity player) {
-        if (player == null || !player.isAlive() || current == null || postReleaseBlendOut) {
+    void syncInitialEntities(Entity player) {
+        if (remote != null && !closed()) {
+            syncDrivenEntities(player);
+        }
+    }
+
+    /**
+     * Synchronizes all physically driven role entities (both local player and non-player participants)
+     * across the exact render tick interval {@code [partialTick=0.0, partialTick=1.0]} by maintaining
+     * {@code xo/yo/zo -> setPos(curr)} (and shortest-arc unwrapped body/head yaw for non-player roles).
+     * This keeps vanilla {@code Entity.getPosition(partialTick)}, cameras, and {@code ClientActor.pose()}
+     * strictly phase-locked at high frame rates without 20 Hz stepping.
+     */
+    private void syncDrivenEntities(Entity player) {
+        if (current == null || postReleaseBlendOut) {
             closeControls();
             return;
         }
-        if (controlled != null && controlled != player) {
-            // Player entity instance changed (e.g. respawn) -> release stale lease immediately.
+        if (player == null || !player.isAlive() || (controlled != null && controlled != player)) {
             closeControls();
         }
+
+        boolean matchedLocalPlayer = false;
         for (Role role : roles.values()) {
-            if (role.entityId != player.getId()) continue;
-            if (current.isDetached(role.index) || current.isVisualOnly(role.index)) {
-                closeControls();
-                return;
+            boolean detachedOrVisual = current.isDetached(role.index) || current.isVisualOnly(role.index);
+            boolean isLocalPlayer = player != null && role.entityId == player.getId();
+            if (isLocalPlayer) {
+                matchedLocalPlayer = true;
+                if (detachedOrVisual || !player.isAlive()) {
+                    closeControls();
+                    continue;
+                }
+            } else if (detachedOrVisual) {
+                continue;
             }
+
             if (role.physical) {
-                BoneTrack.Pose synced = sampleRolePose(role, 0.0F);
-                player.setPos(synced.position());
-                if (remote.moveLock()) player.setDeltaMovement(Vec3.ZERO);
+                Entity entity = isLocalPlayer ? player : role.entity();
+                if (entity != null && entity.isAlive()) {
+                    BoneTrack.Pose prevPose = sampleRolePose(role, 0.0F);
+                    BoneTrack.Pose currPose = sampleRolePose(role, 1.0F);
+                    entity.xo = prevPose.position().x;
+                    entity.yo = prevPose.position().y;
+                    entity.zo = prevPose.position().z;
+                    entity.setPos(currPose.position());
+                    if (!isLocalPlayer || remote.moveLock()) {
+                        entity.setDeltaMovement(Vec3.ZERO);
+                    }
+                    if (!isLocalPlayer) {
+                        float currYaw = (float) currPose.rotation().y;
+                        // Unwrap prevYaw relative to currYaw so vanilla's linear Mth.lerp(pt, yRotO, yRot)
+                        // always follows the shortest arc across the +-180 deg seam.
+                        float deltaYaw = (float) (((currPose.rotation().y - prevPose.rotation().y + 180.0) % 360.0 + 360.0) % 360.0 - 180.0);
+                        float unwrappedPrevYaw = currYaw - deltaYaw;
+                        entity.yRotO = unwrappedPrevYaw;
+                        entity.setYRot(currYaw);
+                        if (entity instanceof LivingEntity living) {
+                            living.yBodyRotO = unwrappedPrevYaw;
+                            living.yBodyRot = currYaw;
+                            living.yHeadRotO = unwrappedPrevYaw;
+                            living.yHeadRot = currYaw;
+                        }
+                    }
+                }
             }
-            if (controlled != player && (role.physical && remote.moveLock() || remote.attackLock() || remote.interactionLock())) {
+
+            if (isLocalPlayer && player.isAlive() && controlled != player
+                    && (role.physical && remote.moveLock() || remote.attackLock() || remote.interactionLock())) {
                 closeControls();
                 controlled = player;
                 control = AnimationControls.acquire(player, new AnimationControls.Options(false,
                         role.physical && remote.moveLock(), remote.attackLock(), remote.interactionLock()));
             }
-            return;
         }
-        closeControls();
+        if (!matchedLocalPlayer) {
+            closeControls();
+        }
     }
 
     void collectSubscribedEntities(Map<Integer, Set<String>> entityBones) {
@@ -755,7 +814,7 @@ public final class ClientScene implements SceneHandle {
         int subjectId = subjectId();
         if (!primaryBones.isEmpty() && subjectId >= 0 && entity.getId() == subjectId) {
             double t = currentSampleSeconds(partialTick);
-            var pose = new BoneTrack.Pose(entity.getPosition(partialTick), new Vec3(0, entity.getYRot(), 0), BoneTrack.UNIT_SCALE);
+            var pose = new BoneTrack.Pose(entity.getPosition(partialTick), new Vec3(0, entity.getViewYRot(partialTick), 0), BoneTrack.UNIT_SCALE);
             var weights = evaluateBlendWeights("primary", t, partialTick);
             return new ClientActor("primary", entity, entity, false, pose, t, primaryBones, primaryMissing, weights, Map.of());
         }
@@ -814,7 +873,7 @@ public final class ClientScene implements SceneHandle {
         if ((actor == null || !roles.containsKey(actor.role())) && subjectId >= 0 && player.getId() == subjectId
                 && (mode == PlaybackOptions.CameraMode.LOCKED || mode == PlaybackOptions.CameraMode.AUTO && definition.camera() != null)) {
             double t = currentSampleSeconds(partialTick);
-            var pose = new BoneTrack.Pose(player.getPosition(partialTick), new Vec3(0, player.getYRot(), 0), BoneTrack.UNIT_SCALE);
+            var pose = new BoneTrack.Pose(player.getPosition(partialTick), new Vec3(0, player.getViewYRot(partialTick), 0), BoneTrack.UNIT_SCALE);
             var weights = evaluateBlendWeights("primary", t, partialTick);
             actor = new ClientActor("primary", player, player, false, pose, t, primaryBones, primaryMissing, weights, Map.of());
         }
@@ -840,10 +899,11 @@ public final class ClientScene implements SceneHandle {
     }
 
     private BlendEvaluator.Weights evaluateBlendWeights(String roleName, double sampleSeconds, float partialTick) {
-        double rate = Math.max(0.0, activePlaybackRate());
-        double prRate = rate > 1.0e-4 ? rate : 1.0;
-        double prElapsed = postReleaseBlendOut ? postReleaseElapsed + partialTick * 0.05 * prRate : 0.0;
-        double cfElapsed = crossfadeDuration > 1e-6 ? crossfadeElapsed + partialTick * 0.05 * rate : 0.0;
+        double alpha = Math.max(0.0, Math.min(1.0, partialTick));
+        double prElapsed = postReleaseBlendOut
+                ? prevPostReleaseElapsed + (postReleaseElapsed - prevPostReleaseElapsed) * alpha : 0.0;
+        double cfElapsed = crossfadeDuration > 1e-6
+                ? prevCrossfadeElapsed + (crossfadeElapsed - prevCrossfadeElapsed) * alpha : 0.0;
         return BlendEvaluator.evaluate(blendConfig, sampleSeconds, definition.length(),
                 postReleaseBlendOut, prElapsed, postReleaseDuration, postReleaseCurve,
                 outgoingRoleSnapshots.get(roleName), cfElapsed, crossfadeDuration, crossfadeCurve);
@@ -1215,7 +1275,7 @@ public final class ClientScene implements SceneHandle {
             }
             if (weights.root() < 0.9999F && entity != null && !holdVisual) {
                 BoneTrack.Pose live = new BoneTrack.Pose(entity.getPosition(partialTick),
-                        new Vec3(0.0, entity.getYRot(), 0.0), BoneTrack.UNIT_SCALE);
+                        new Vec3(0.0, entity.getViewYRot(partialTick), 0.0), BoneTrack.UNIT_SCALE);
                 rootPose = BlendEvaluator.crossfadePose(live, rootPose, weights.root());
             }
 

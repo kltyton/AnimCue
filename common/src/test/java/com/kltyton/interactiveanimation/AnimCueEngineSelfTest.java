@@ -132,6 +132,7 @@ public final class AnimCueEngineSelfTest {
         testReloadMigrationDisplayVanillaRigCameraAndExternalPose();
         testCommonEcosystemContractsAndPerfBudget();
         testLocalTimeScaleAndDynamicPlaybackRate();
+        testHighFpsSmoothInterpolationAndZero20HzStutter();
         System.out.println("ALL_TESTS_PASSED count=" + passed);
     }
 
@@ -1744,8 +1745,10 @@ public final class AnimCueEngineSelfTest {
         comp.advanceTick(0.05);
         assertTrue(comp.renderedSeconds() >= beforeSlowTick - 1e-9,
                 "Slow-mo entry must remain monotonic: before=" + beforeSlowTick + " after=" + comp.renderedSeconds());
-        assertTrue(comp.sampleSeconds(0.5F) >= comp.renderedSeconds() - 1e-9,
-                "Sub-tick sampleSeconds must remain monotonic during slow-mo");
+        assertTrue(comp.sampleSeconds(0.0F) >= beforeSlowTick - 1e-9
+                && comp.sampleSeconds(0.5F) >= comp.sampleSeconds(0.0F) - 1e-9
+                && comp.sampleSeconds(1.0F) >= comp.sampleSeconds(0.5F) - 1e-9,
+                "Sub-tick sampleSeconds must remain C0-continuous and monotonic during slow-mo");
         // Recovery back to 1.0x smoothly tracks forward
         comp.onAuthoritativeFrame(4, 0.58, false, (short) 60, 1.0F);
         double beforeResumeTick = comp.renderedSeconds();
@@ -1805,6 +1808,91 @@ public final class AnimCueEngineSelfTest {
         assertNear(0.02, fsm.stateElapsedSeconds(), 1e-6, "Slowed tick (dt=0.02) scales FSM elapsedSeconds");
         assertNear(0.02, fsm.qteProgress("hold"), 1e-6, "Slowed tick (dt=0.02) scales QTE hold progress");
         pass("LocalTimeScaleAndDynamicPlaybackRate");
+    }
+
+    private static void testHighFpsSmoothInterpolationAndZero20HzStutter() {
+        // 1. 120 FPS (6 sub-frames per tick) C0 continuity + exact PoseHistoryBuffer interpolation (zero extrapolation!)
+        var comp = new ClientTimelineCompensator(5.0, 1.0, ClientTimelineCompensator.DEFAULT_MAX_EXTRAPOLATION, true);
+        var history = new PoseHistoryBuffer();
+
+        // Tick 0: initial frame at t=0.00
+        BoneTrack.Pose p0 = new BoneTrack.Pose(new Vec3(0.0, 64.0, 0.0), new Vec3(0.0, 175.0, 0.0), BoneTrack.UNIT_SCALE);
+        history.offer(1, 0.0, false, List.of(p0), 0L);
+        comp.onAuthoritativeFrame(1, 0.0, false, (short) 0, 1.0F);
+        comp.advanceTick(0.05); // Initial hold keeps [0.00, 0.00]
+        assertNear(0.0, comp.sampleSeconds(0.0F), 1e-9, "Initial tick start at 0.0");
+        assertNear(0.0, comp.sampleSeconds(1.0F), 1e-9, "Initial tick holds at 0.0 until second sample arrives");
+
+        double prevTickEndTime = comp.sampleSeconds(1.0F);
+        double prevFrameX = p0.position().x;
+        // Simulate 10 ticks of accelerating curved motion with yaw crossing +175 -> -175 seam!
+        for (int tick = 1; tick <= 10; tick++) {
+            double serverT = tick * 0.05;
+            double x = serverT * serverT * 4.0; // Non-linear acceleration!
+            double yaw = 175.0 + tick * 2.0;    // Crosses 180 -> -180 seam!
+            if (yaw > 180.0) yaw -= 360.0;
+            BoneTrack.Pose pose = new BoneTrack.Pose(new Vec3(x, 64.0, 0.0), new Vec3(0.0, yaw, 0.0), BoneTrack.UNIT_SCALE);
+            history.offer(tick + 1, serverT, false, List.of(pose), 0L);
+            boolean snapped = comp.onAuthoritativeFrame(tick + 1, serverT, false, (short) 0, 1.0F);
+            assertTrue(!snapped, "Normal playback must never snap at tick " + tick);
+            comp.advanceTick(0.05);
+
+            // Verify exact C0 continuity across tick boundary!
+            double tickStart = comp.sampleSeconds(0.0F);
+            assertNear(prevTickEndTime, tickStart, 1e-9, "Zero tick-boundary discontinuity at tick " + tick);
+            // Verify entire render interval lies strictly inside PoseHistoryBuffer (zero future extrapolation!)
+            assertTrue(comp.sampleSeconds(1.0F) <= history.latest().seconds() + 1e-9,
+                    "Render interval must remain inside authoritative history at tick " + tick);
+
+            // Simulate 6 render frames per tick (120 FPS)
+            for (int f = 0; f <= 6; f++) {
+                float pt = f / 6.0F;
+                double t = comp.sampleSeconds(pt);
+                BoneTrack.Pose sampled = history.sampleRole(0, t, comp.maxExtrapolationSeconds());
+                assertTrue(sampled.position().x >= prevFrameX - 1e-9,
+                        "Position X must be strictly monotonic at 120 FPS (no 20 Hz sawtooth jump back)");
+                prevFrameX = sampled.position().x;
+            }
+            // Verify entity xo->pos lerp equals actor pose!
+            Vec3 xo = history.sampleRole(0, comp.sampleSeconds(0.0F), comp.maxExtrapolationSeconds()).position();
+            Vec3 pos = history.sampleRole(0, comp.sampleSeconds(1.0F), comp.maxExtrapolationSeconds()).position();
+            Vec3 midEntity = xo.lerp(pos, 0.5);
+            Vec3 midActor = history.sampleRole(0, comp.sampleSeconds(0.5F), comp.maxExtrapolationSeconds()).position();
+            assertNear(midActor.x, midEntity.x, 1e-6, "Entity getPosition(0.5) matches ClientActor pose exactly");
+
+            prevTickEndTime = comp.sampleSeconds(1.0F);
+        }
+
+        // 2. DeltaFrameCodec 4-tick stationary suppression must NOT brake PLL or freeze clock!
+        double beforeSuppress = comp.renderedSeconds();
+        for (int suppressed = 0; suppressed < 4; suppressed++) {
+            double expectedStart = comp.sampleSeconds(1.0F);
+            comp.advanceTick(0.05);
+            assertNear(expectedStart, comp.sampleSeconds(0.0F), 1e-9, "C0 continuity during delta suppression");
+            assertNear(0.05, comp.renderedSeconds() - expectedStart, 1e-6,
+                    "Delta-suppressed tick must advance at exact 1.000x (zero PLL braking!)");
+        }
+        assertNear(beforeSuppress + 0.20, comp.renderedSeconds(), 1e-6, "4 suppressed ticks advanced full 0.20s");
+        // Heartbeat arrives at +0.25s: zero snap, smooth continuity!
+        double heartbeatT = beforeSuppress + 0.25;
+        boolean hbSnap = comp.onAuthoritativeFrame(16, heartbeatT, false, (short) 0, 1.0F);
+        assertTrue(!hbSnap, "Heartbeat after 4 suppressed ticks must not snap");
+        // Mid-tick arrival check: before advanceTick, sampleSeconds(0.5F) must NOT have jumped!
+        assertNear(beforeSuppress + 0.175, comp.sampleSeconds(0.5F), 1e-6, "Mid-tick packet arrival must not pop render frame");
+        comp.advanceTick(0.05);
+        assertNear(heartbeatT, comp.renderedSeconds(), 1e-6, "Heartbeat tick aligns seamlessly to server time");
+
+        // 3. PoseHistoryBuffer shortest-arc yaw across +175 -> -175 seam (midpoint must be +-180, never 0!)
+        var yawBuf = new PoseHistoryBuffer();
+        yawBuf.offer(1, 0.0, false, List.of(new BoneTrack.Pose(Vec3.ZERO, new Vec3(0, 175, 0), BoneTrack.UNIT_SCALE)), 0L);
+        yawBuf.offer(2, 0.05, false, List.of(new BoneTrack.Pose(Vec3.ZERO, new Vec3(0, -175, 0), BoneTrack.UNIT_SCALE)), 0L);
+        double midYaw = yawBuf.sampleRole(0, 0.025, 0.30).rotation().y;
+        assertTrue(Math.abs(Math.abs(midYaw) - 180.0) < 1e-3,
+                "Shortest-arc root yaw interpolation across +-180 seam must be +-180, got " + midYaw);
+        double extrapYaw = yawBuf.sampleRole(0, 0.075, 0.30).rotation().y;
+        assertTrue(extrapYaw < -165.0 && extrapYaw > -180.0,
+                "Shortest-arc root yaw extrapolation across +-180 seam must continue past -175, got " + extrapYaw);
+        pass("HighFpsSmoothInterpolationAndZero20HzStutter");
     }
 
     private static final class FakeHandle implements SceneHandle {

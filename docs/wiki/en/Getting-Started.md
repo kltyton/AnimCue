@@ -38,7 +38,7 @@ repositories {
 dependencies {
     // Examples: interactive_animation-neoforge-1.21.1, interactive_animation-fabric-1.21.1,
     //           interactive_animation-forge-1.20.1, interactive_animation-fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.1+hotfix4"
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.1+hotfix5"
 }
 ```
 

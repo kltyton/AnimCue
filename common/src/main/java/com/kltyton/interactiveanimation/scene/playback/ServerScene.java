@@ -69,6 +69,7 @@ import java.util.function.ToDoubleFunction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -987,7 +988,12 @@ final class ServerScene implements SceneHandle {
         if (entity instanceof ServerPlayer player) {
             player.connection.resetPosition();
         } else {
-            entity.setYRot((float) pose.rotation().y);
+            float yaw = (float) pose.rotation().y;
+            entity.setYRot(yaw);
+            if (entity instanceof LivingEntity living) {
+                living.setYBodyRot(yaw);
+                living.setYHeadRot(yaw);
+            }
         }
     }
 

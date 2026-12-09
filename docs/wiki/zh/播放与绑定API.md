@@ -177,6 +177,7 @@ record AlignmentResult(String role, Status status, Vec3 initial, Vec3 target, Ve
 - **无锁渲染快照、诊断与跨版本 Capability**：`ClientScenes.snapshot(entityId)` 无锁读取已合成的不可变 `RenderPoseSnapshot`；`InteractiveScenes.diagnostics()` 返回性能指标；`SceneCapabilities` 与 `ExternalPoseBridgeRegistry` 提供零反射跨库 SPI。
 - **处决死亡受方视觉姿态保留（`0.4.1+hotfix3`）**：`SceneRecovery.Action.HOLD_VISUAL_POSE` 与 `SceneRecovery.Policy.holdVisualPoseOnDeath(role, releaseMarkers...)` 在保留服务端真实伤害、死亡、经验与掉落的同时，让客户端继续显示受方最后一段收势姿态（抑制原版 90° 死亡倾倒并在实体被移除后无缝续播缓存外观），直至命中指定 ragdoll 标记、调用 `SceneHandle.detachRole(role)` 或场景结束。
 - **单场景局部时间缩放与跨模组 `TimeScaleRegistry`（`0.4.1+hotfix4`）**：将单场景/参战者局部时钟与宿主世界 `TickRateManager` 正交解耦，支持命令式 `SceneHandle.setPlaybackRate(double)`（及 `SceneComposition.Handle.setPlaybackRate(double)`）、声明式 `PlaybackOptions.playbackRate(double)` / `timeScale(ToDoubleFunction<SceneHandle>)` 与零反射实体时间膨胀 SPI `TimeScaleRegistry`（内置 `forRole`、`forRoles`、`forEntity`、`forAllParticipants` 及 `SceneCapabilities.TIME_SCALE`），同步修复客户端分支混合计时、本地场景单调时钟与 PLL 速率骤降防回跳。
+- **高帧率平滑渲染插值与受驱实体同步（`0.4.1+hotfix5`）**：将远端客户端时间补偿升级为 C0 连续的 `[prevRenderedSeconds, renderedSeconds]` 区间插值并适配 `DeltaFrameCodec` 静止帧抑制与 20 Hz 线程相位抖动，消除双人配对处决及远端演出的 20 Hz 卡顿与外推锯齿；为 `PoseHistoryBuffer` 补齐 ±180° 最短弧根偏航插值；在客户端统一维护全部受驱角色（含本地玩家与受方实体）的 `xo/yo/zo -> setPos` 与最短弧展开偏航，确保角色渲染、原版实体位置及镜头完全锁相。
 
 ---
 

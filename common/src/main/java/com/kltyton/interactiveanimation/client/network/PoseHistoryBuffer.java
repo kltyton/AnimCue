@@ -1,19 +1,21 @@
 package com.kltyton.interactiveanimation.client.network;
 
 import com.kltyton.interactiveanimation.scene.asset.BoneTrack;
+import com.kltyton.interactiveanimation.scene.blend.BlendEvaluator;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.world.phys.Vec3;
 
 /**
  * Bounded ring buffer of authoritative remote scene frames.
- * Supports out-of-order rejection, exact intra-frame interpolation, and damped velocity extrapolation.
+ * Supports out-of-order rejection, exact shortest-arc intra-frame interpolation,
+ * and smooth damped velocity extrapolation.
  */
 public final class PoseHistoryBuffer {
     public record Sample(int sequence, double seconds, boolean approaching,
                          List<BoneTrack.Pose> poses, long detachedMask) {}
 
-    private static final int CAPACITY = 8;
+    private static final int CAPACITY = 12;
     private final ArrayList<Sample> samples = new ArrayList<>(CAPACITY);
     private int lastSequence = Integer.MIN_VALUE;
 
@@ -60,13 +62,13 @@ public final class PoseHistoryBuffer {
                     double span = b.seconds() - a.seconds();
                     if (span <= 1e-6) return b.poses().get(roleIndex);
                     double frac = Math.max(0.0, Math.min(1.0, (querySeconds - a.seconds()) / span));
-                    return a.poses().get(roleIndex).lerp(b.poses().get(roleIndex), frac);
+                    return lerpRootPose(a.poses().get(roleIndex), b.poses().get(roleIndex), frac);
                 }
             }
             return last.poses().get(roleIndex);
         }
 
-        // Bounded damped extrapolation ahead of latest authoritative frame.
+        // Bounded damped extrapolation ahead of latest authoritative frame (used on high-RTT lead or packet jitter).
         double dt = Math.min(maxExtrapolationSeconds, querySeconds - last.seconds());
         if (dt <= 1e-6 || maxExtrapolationSeconds <= 1e-6) return last.poses().get(roleIndex);
         Sample prev = samples.get(samples.size() - 2);
@@ -78,8 +80,28 @@ public final class PoseHistoryBuffer {
         BoneTrack.Pose pLast = last.poses().get(roleIndex);
         double ratio = (dt / span) * (1.0 - 0.35 * (dt / maxExtrapolationSeconds));
         Vec3 pos = pLast.position().add(pLast.position().subtract(pPrev.position()).scale(ratio));
-        Vec3 rot = pLast.rotation().add(pLast.rotation().subtract(pPrev.rotation()).scale(ratio));
+        Vec3 rot = new Vec3(
+                pLast.rotation().x + wrapDeltaDeg(pPrev.rotation().x, pLast.rotation().x) * ratio,
+                pLast.rotation().y + wrapDeltaDeg(pPrev.rotation().y, pLast.rotation().y) * ratio,
+                pLast.rotation().z + wrapDeltaDeg(pPrev.rotation().z, pLast.rotation().z) * ratio);
         Vec3 scale = pLast.scale().add(pLast.scale().subtract(pPrev.scale()).scale(ratio));
         return new BoneTrack.Pose(pos, rot, scale);
+    }
+
+    private static BoneTrack.Pose lerpRootPose(BoneTrack.Pose a, BoneTrack.Pose b, double frac) {
+        Vec3 pos = a.position().lerp(b.position(), frac);
+        Vec3 rot = new Vec3(
+                BlendEvaluator.lerpAngleDeg(a.rotation().x, b.rotation().x, frac),
+                BlendEvaluator.lerpAngleDeg(a.rotation().y, b.rotation().y, frac),
+                BlendEvaluator.lerpAngleDeg(a.rotation().z, b.rotation().z, frac));
+        Vec3 scale = a.scale().lerp(b.scale(), frac);
+        return new BoneTrack.Pose(pos, rot, scale);
+    }
+
+    private static double wrapDeltaDeg(double fromDeg, double toDeg) {
+        double delta = (toDeg - fromDeg) % 360.0;
+        if (delta > 180.0) delta -= 360.0;
+        if (delta < -180.0) delta += 360.0;
+        return delta;
     }
 }
