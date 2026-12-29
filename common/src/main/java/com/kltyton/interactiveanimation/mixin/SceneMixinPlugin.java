@@ -1,5 +1,6 @@
 package com.kltyton.interactiveanimation.mixin;
 
+import com.kltyton.interactiveanimation.BuildInfo;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -58,8 +59,10 @@ public final class SceneMixinPlugin implements IMixinConfigPlugin {
             ClassNode type = MixinService.getService().getBytecodeProvider().getClassNode(target);
             if (type == null) return false;
             if (nativeAddon) {
+                // GeckoLib 5.4 uses software.bernie.geckolib on 1.21.11. 5.5 moved to com.geckolib.
+                String base = BuildInfo.GECKO_RENDERER_PACKAGE;
                 return type.methods.stream().anyMatch(method -> method.name.equals("applyAddonPose")
-                        && method.desc.equals("(Lcom/geckolib/renderer/base/RenderPassInfo;Lcom/geckolib/renderer/base/BoneSnapshots;"
+                        && method.desc.equals("(L" + base + "RenderPassInfo;L" + base + "BoneSnapshots;"
                         + "Lcom/kltyton/bedrockruntime/client/addon/animation/BedrockAnimationPose;)V"));
             }
             if (sbmModel) {

@@ -4,6 +4,8 @@
 
 欢迎阅读 **合拍（AnimCue）**（模组 ID：`interactive_animation`）官方开发文档。合拍是一个面向 Minecraft 实体、物品与方块的跨版本、跨加载器多参与者互动动画运行库。
 
+**[合拍 0.4.2](https://github.com/kltyton/AnimCue/releases/tag/v0.4.2)** 新增 Minecraft 1.21.11 的 Fabric 和 NeoForge 版本，修复了时间轴标记和末帧姿态可能晚一刻触发的问题，也修复了联机场景结束、玩家恢复移动时偶尔出现的轻微回退。
+
 ## 文档目录
 
 1. **[快速开始](zh/快速开始.md)**
@@ -17,7 +19,7 @@
 5. **[示例工程与动画参考](zh/示例工程与动画参考.md)**
    介绍仓库根目录 `examples/` 下的独立 Blockbench `.bbmodel` 示例工程与导出 `.animation.json`（不打入发行 `.jar`），配合独立插件 **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)** 编辑导出。
 6. **[构建与多版本架构](zh/构建与多版本架构.md)**
-   工程分层（`common/src/main`、`common/src/compat`、`targets/*`、`examples/`）、全部 10 个目标（`1.20.1`–`26.3`）的构建方式、兼容参数与开源协议说明。
+   工程分层（`common/src/main`、`common/src/compat`、`targets/*`、`examples/`）、全部 12 个目标（`1.20.1`–`26.3`）的构建方式、兼容参数与开源协议说明。
 
 ## 关联独立仓库
 

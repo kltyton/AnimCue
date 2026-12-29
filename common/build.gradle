@@ -26,20 +26,32 @@ def layers = [new File(commonRoot, 'src/main'),
               new File(commonRoot, "src/compat/minecraft/${minecraft}"),
               new File(commonRoot, "src/compat/${loader}"),
               new File(commonRoot, "src/compat/${loader}/${minecraft}")]
-if (minecraft.startsWith('26.')) {
-    layers += [new File(commonRoot, 'src/compat/minecraft/modern'), new File(commonRoot, "src/compat/${loader}/modern")]
+// 1.21.11 already uses render states and Identifier, but still has Java 21 and remapped Fabric.
+def renderStates = minecraft == '1.21.11' || minecraft.startsWith('26.')
+if (renderStates) {
+    layers += new File(commonRoot, 'src/compat/minecraft/modern')
+    if (loader != 'fabric' || minecraft.startsWith('26.')) layers += new File(commonRoot, "src/compat/${loader}/modern")
+} else {
+    layers += new File(commonRoot, 'src/compat/minecraft/legacy')
 }
+if (minecraft in ['1.21.1', '1.21.11']) {
+    layers += new File(commonRoot, 'src/compat/minecraft/pal_1_1')
+    if (loader == 'fabric') layers += new File(commonRoot, 'src/compat/fabric/registry_buffer')
+}
+if (minecraft.startsWith('26.')) layers += new File(commonRoot, 'src/compat/minecraft/v26')
+if (minecraft in ['1.21.11', '26.1.2']) layers += new File(commonRoot, 'src/compat/minecraft/model_submit')
 if (minecraft != '1.20.1') layers += [new File(commonRoot, 'src/compat/minecraft/registry_buffer'), new File(commonRoot, 'src/compat/minecraft/pal')]
 if (minecraft != '26.3') layers += new File(commonRoot, 'src/compat/minecraft/pre_26_3')
-if (!minecraft.startsWith('26.')) layers += new File(commonRoot, 'src/compat/minecraft/legacy')
 layers = layers.findAll { it.isDirectory() }
 def javaDirectories = layers.collect { new File(it, 'java') }.findAll { it.isDirectory() }
 def resourceDirectories = layers.reverse().collect { new File(it, 'resources') }.findAll { it.isDirectory() }
 def packageName = identity.getProperty('mod_java_package', identity.getProperty('mod_group_id'))
 def constants = new File(layout.buildDirectory.get().asFile, 'generated/sources/temple')
 def constantFile = new File(constants, "${packageName.replace('.', '/')}/BuildInfo.java")
+def geckoRenderer = minecraft.startsWith('26.') ? 'com/geckolib/renderer/base/' : 'software/bernie/geckolib/renderer/base/'
 def constantText = "package ${packageName};\n\npublic final class BuildInfo {\n" +
         "    public static final String MOD_ID = ${JsonOutput.toJson(identity.getProperty('mod_id'))};\n" +
+        "    public static final String GECKO_RENDERER_PACKAGE = ${JsonOutput.toJson(geckoRenderer)};\n" +
         "    private BuildInfo() {}\n}\n"
 if (!constantFile.isFile() || constantFile.getText('UTF-8') != constantText) {
     constantFile.parentFile.mkdirs()
@@ -75,7 +87,7 @@ tasks.named('sourcesJar', Jar) {
 def commonPath = path
 def commonSourceSets = sourceSets
 def sbmStubCommon = new File(templeRoot, 'gradle/compile-stubs/sbm/java')
-def sbmStubParticle = new File(templeRoot, minecraft.startsWith('26.')
+def sbmStubParticle = new File(templeRoot, renderStates
         ? 'gradle/compile-stubs/sbm-particle-modern/java'
         : 'gradle/compile-stubs/sbm-particle-legacy/java')
 def sbmStubDest = layout.buildDirectory.dir('compile-stubs/sbm')
@@ -89,6 +101,8 @@ def ecosystemStubSrc = new File(templeRoot, 'gradle/compile-stubs/ecosystem/java
 def ecosystemStubDest = layout.buildDirectory.dir('compile-stubs/ecosystem')
 def compileEcosystemStubs = tasks.register('compileEcosystemStubs', JavaCompile) {
     source ecosystemStubSrc
+    // KBR has no published 1.21.11 API. Only compile against the signatures used by the optional bridge.
+    if (minecraft == '1.21.11') source new File(templeRoot, 'gradle/compile-stubs/kbr/java')
     destinationDirectory.set(ecosystemStubDest)
     options.encoding = 'UTF-8'
     options.release = rootProject.property('java_version') as int
@@ -122,7 +136,13 @@ rootProject.afterEvaluate {
     commonSourceSets.main.compileClasspath += sdk + sbmStubFiles + ecosystemStubFiles
     commonSourceSets.test.compileClasspath += sdk + sbmStubFiles + ecosystemStubFiles
     runSelfTest.configure {
-        classpath = commonSourceSets.main.output + commonSourceSets.test.output + commonSourceSets.test.compileClasspath + runtimeSdk
+        def testSdk = commonSourceSets.test.compileClasspath
+        if (loader == 'forge') {
+            // LegacyForge's compile tooling brings older logging classes. Use the game's
+            // matching Log4j and SLF4J runtime for the standalone test JVM.
+            testSdk = testSdk.filter { !it.name.startsWith('log4j-') && !it.name.startsWith('slf4j-') }
+        }
+        classpath = commonSourceSets.main.output + commonSourceSets.test.output + testSdk + runtimeSdk
     }
 }
 ext.templeResourceDirectories = resourceDirectories

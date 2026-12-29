@@ -26,11 +26,14 @@ Author multi-participant scenes on a shared timeline (including root displacemen
 
 ## Supported Platforms
 
+**[AnimCue 0.4.2](https://github.com/kltyton/AnimCue/releases/tag/v0.4.2)** adds Fabric and NeoForge builds for Minecraft 1.21.11. It fixes a one-tick delay in timeline markers and the final pose, and prevents a small step backward when a synchronized scene releases player movement.
+
 | Minecraft | Fabric | NeoForge | Forge | Player Animation Layer |
 | --- | :---: | :---: | :---: | --- |
 | **26.3** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **26.2** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **26.1.2** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
+| **1.21.11** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **1.21.1** | Yes | Yes | — | PAL + PAL More Rotation (optional) |
 | **1.20.1** | Yes | — | Yes | PlayerAnimator + bendy-lib + PAL More Rotation (optional) |
 
@@ -137,8 +140,8 @@ repositories {
 }
 
 dependencies {
-    // Replace <loader>-<mc> with your target, e.g. neoforge-1.21.1, fabric-1.21.1, forge-1.20.1, fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.1+hotfix5"
+    // Replace <loader>-<mc> with your target, e.g. neoforge-1.21.11, fabric-1.21.11, forge-1.20.1, fabric-26.2
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.2"
 }
 ```
 
@@ -173,8 +176,9 @@ The repository uses a KltytonTemple multi-target Gradle layout (`common/src/main
 Build any target from its subdirectory:
 
 ```bash
-cd targets/neoforge-1.21.1
-../../gradlew build
+cd targets/neoforge-1.21.11
+sh gradlew clean
+sh gradlew build verifyDistribution :common:runAnimCueSelfTest
 ```
 
 Pass `-PanimationCompatibility=true` when running development environments with supported PAL / PAL More Rotation dependencies.

@@ -31,6 +31,7 @@ import com.kltyton.interactiveanimation.scene.asset.SceneAssets;
 import com.kltyton.interactiveanimation.scene.asset.SceneDefinition;
 import com.kltyton.interactiveanimation.scene.asset.SceneReloadMigrator;
 import com.kltyton.interactiveanimation.scene.branch.BranchEvaluator;
+import com.kltyton.interactiveanimation.scene.compat.PlayerPositionSync;
 import com.kltyton.interactiveanimation.scene.compat.TickRateCompat;
 import com.kltyton.interactiveanimation.scene.entity.DisplayEntityDriver;
 import com.kltyton.interactiveanimation.scene.event.AuthoritativeEventLedger;
@@ -613,6 +614,9 @@ final class ServerScene implements SceneHandle {
                         anyPathBlocked = true;
                     }
                 }
+                if (role.entity instanceof ServerPlayer && !pose.position().equals(role.entity.position())) {
+                    role.movedPlayer = true;
+                }
                 move(role.entity, pose);
                 role.lastExpectedPos = role.entity.position();
                 if (SceneCollision.isFreeAt(role.entity, role.lastExpectedPos)) {
@@ -1051,6 +1055,18 @@ final class ServerScene implements SceneHandle {
         for (ServerPlayer player : viewers) {
             if (transport.available(player)) transport.send(player, ScenePacket.stop(id, stopPayload));
         }
+        // A remote client can still have a pre-stop movement packet in flight. Use vanilla's
+        // position acknowledgement after the stop so it cannot undo the last driven pose.
+        if (naturalEnd && finalFrame && options.lockDrivenMovement()) {
+            for (Role role : roles.values()) {
+                if (role.movedPlayer && !role.detached && !role.visualOnly && role.driven()
+                        && role.entity instanceof ServerPlayer player && valid(player) && !player.isPassenger()
+                        && player.position().equals(role.lastExpectedPos) && !AnimationControls.state(player).movement()
+                        && transport.available(player)) {
+                    PlayerPositionSync.confirm(player);
+                }
+            }
+        }
         viewers.clear();
         latencyTracker.clear();
         deltaCodec.clear();
@@ -1397,6 +1413,7 @@ final class ServerScene implements SceneHandle {
         double terrainLiftY;
         boolean detached;
         boolean visualOnly;
+        boolean movedPlayer;
 
         Role(int index, SceneDefinition.Participant participant, Entity entity, Role previous) {
             this.index = index;
@@ -1416,6 +1433,7 @@ final class ServerScene implements SceneHandle {
                 previous.leases.clear();
                 this.detached = previous.detached;
                 this.visualOnly = previous.visualOnly;
+                this.movedPlayer = previous.movedPlayer;
                 this.terrainLiftY = previous.terrainLiftY;
                 if (previous.lastSafePos != null) this.lastSafePos = previous.lastSafePos;
             }

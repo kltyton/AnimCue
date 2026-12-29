@@ -62,7 +62,9 @@ The reserved bone name `interactive_animation:root` drives whole-participant spa
 - **`rotation`**: Euler angles in **degrees**. Rotation values are not clamped to `[-180, 180]`, so multi-turn spins (e.g. `0` → `720`) retain their authored winding.
 - **`scale`**: Optional scale vector (default `[1, 1, 1]`).
 
-Participants without a `interactive_animation:root` track still apply their skeletal bone tracks without moving their world entity position.
+Participants without an `interactive_animation:root` track can still play skeletal poses without scene-driven world movement.
+
+With a root track, omitted `rotation` defaults to zero local rotation, so the model faces the frame yaw. Use `"rotation": [0, 180, 0]` to face the opposite way. To preserve a starting heading in a fixed frame, set the root Y angle to `initialYaw - frameYaw`. Player camera control is separate from model orientation.
 
 ---
 

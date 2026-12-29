@@ -53,6 +53,23 @@ SceneSubject subject = SceneSubject.entity(boss)
 
 对于需要自定义运动轨迹的场景（如脚本化的载具登乘路径），可直接构造 `new SceneSubject(level, frameSupplier, validSupplier, entity, transitionTicks, nativePlayback, play, stop)`。
 
+### 共用固定锚点的双玩家场景
+
+`SceneSubject.entity(a)` 会随 A 移动。只把 A 设为锚点不会锁住 A。若两人都应由场景控制，在服务端保存一次坐标和朝向，再将两名玩家绑定为参与者。下例假定 `id` 已注册，`a` 和 `b` 是同一维度内的玩家。
+
+```java
+var level = a.level();
+var frame = SceneSubject.Frame.of(a);
+var subject = new SceneSubject(level, () -> frame,
+        () -> a.isAlive() && b.isAlive() && a.level() == level && b.level() == level,
+        null, 0, false, () -> {}, () -> {});
+var handle = InteractiveScenes.play(subject, id,
+        Bindings.named(java.util.Map.of("a", a, "b", b)),
+        PlaybackOptions.DEFAULT.controls(true, false, false, false));
+```
+
+为两个角色都编写 `interactive_animation:root`，并让图层掩码允许根运动。A 可用固定的 `"position": [0, 0, 0]`，B 的轨迹相对于同一个锚点。首个控制参数锁定被驱动角色的移动输入，实体碰撞规则保持不变。
+
 ### GeckoLib 便捷入口（`GeckoSubjects`）
 
 ```java

@@ -1,4 +1,5 @@
 def modern = minecraft_version.startsWith('26.')
+def mc12111 = minecraft_version == '1.21.11'
 def geckoGroup = modern ? 'com.geckolib' : 'software.bernie.geckolib'
 def geckoModule = "${geckoGroup}:geckolib-${loader}-${minecraft_version}"
 def compatibilityRun = providers.gradleProperty('animationCompatibility').map { it.toBoolean() }.getOrElse(false)
@@ -49,11 +50,13 @@ repositories {
 }
 
 dependencies {
-    add(compileScope, "${geckoModule}:${geckolib_version}")
-    add(runScope, "${geckoModule}:${geckolib_version}")
+    add(compileScope, "${geckoModule}:${geckolib_version}") { transitive = false }
+    if (!mc12111 || compatibilityRun) add(runScope, "${geckoModule}:${geckolib_version}")
     // Optional compile-only soft compatibility with Kltyton Bedrock Runtime (Lite and full share the same API).
-    compileOnly("com.kltyton:kltyton_bedrock_runtime-common-${minecraft_version}:0.5.0-lite") {
-        transitive = false
+    if (!mc12111) {
+        compileOnly("com.kltyton:kltyton_bedrock_runtime-common-${minecraft_version}:0.5.0-lite") {
+            transitive = false
+        }
     }
     if (loader == 'forge') {
         compileOnly 'net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7'
@@ -70,14 +73,18 @@ dependencies {
         add(runScope, "fuzs.forgeconfigapiport:forgeconfigapiport-fabric:${forge_config_api_port_version}")
     }
     if (minecraft_version != '1.20.1') {
-        def palVersion = ['26.3': '1.2.9+mc.26.3', '26.2': '1.2.9+mc.26.2', '26.1.2': '1.2.10+mc.26.1', '1.21.1': '1.1.6+mc.1.21.1'][minecraft_version]
+        def palVersion = ['26.3': '1.2.9+mc.26.3', '26.2': '1.2.9+mc.26.2', '26.1.2': '1.2.10+mc.26.1',
+                '1.21.11': '1.1.13+mc.1.21.11', '1.21.1': '1.1.6+mc.1.21.1'][minecraft_version]
         def loaderArtifact = loader == 'fabric' ? 'PlayerAnimationLibFabric' : 'PlayerAnimationLibNeo'
         add(compileScope, "com.zigythebird.playeranim:${loaderArtifact}:${palVersion}") { transitive = false }
         compileOnly("com.zigythebird.playeranim:PlayerAnimationLibCore:${palVersion}") { transitive = false }
+        // Loom's remapper needs PAL's public MoLang return types even when PAL is absent at runtime.
+        if (mc12111) compileOnly('org.redlance.mochafloats:runtime:6.2.0') { transitive = false }
         add(compileScope, "maven.modrinth:playeranimationlibrarymorerotation:1.2.1+mc${minecraft_version}-${loader}") { transitive = false }
         if (compatibilityRun) {
             // The release includes PAL Core and the renderer integration used by More Rotation.
             def palRelease = ['26.3': '1.2.9+mc.26.3', '26.2': 'HehiWi0E', '26.1.2': 'xzViDgSE',
+                    '1.21.11': loader == 'fabric' ? 'u2wJ7Ums' : 'v94kxJJD',
                     '1.21.1': loader == 'fabric' ? 'tDcfU8FO' : 'yjxtkvnD'][minecraft_version]
             add(runScope, "maven.modrinth:player-animation-library:${palRelease}") { transitive = false }
             add(runScope, "maven.modrinth:playeranimationlibrarymorerotation:1.2.1+mc${minecraft_version}-${loader}") { transitive = false }

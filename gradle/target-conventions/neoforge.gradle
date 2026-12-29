@@ -6,7 +6,7 @@ neoForge {
         client { client() }
         server { server(); programArgument '--nogui' }
         data {
-            if ((java_version as int) >= 25) { clientData() } else { data() }
+            if (minecraft_version == '1.21.11' || (java_version as int) >= 25) { clientData() } else { data() }
             programArguments.addAll('--mod', mod_id, '--all', '--output', file('src/generated/resources').absolutePath,
                     *project.ext.templeDatagenExistingArgs)
         }

@@ -21,6 +21,7 @@ import com.kltyton.interactiveanimation.api.SceneProp;
 import com.kltyton.interactiveanimation.api.SceneRecovery;
 import com.kltyton.interactiveanimation.api.SceneSocket;
 import com.kltyton.interactiveanimation.api.SceneStateMachine;
+import com.kltyton.interactiveanimation.api.SceneSubject;
 import com.kltyton.interactiveanimation.api.SceneTransaction;
 import com.kltyton.interactiveanimation.api.TargetAnchor;
 import com.kltyton.interactiveanimation.api.compat.CombatBridgeRegistry;
@@ -75,6 +76,7 @@ import com.kltyton.interactiveanimation.scene.network.ServerPoseHistory;
 import com.kltyton.interactiveanimation.scene.network.TickRateClock;
 import com.kltyton.interactiveanimation.scene.planning.DynamicPathReplanner;
 import com.kltyton.interactiveanimation.scene.planning.SceneReplanner;
+import com.kltyton.interactiveanimation.scene.playback.RoleMotion;
 import com.kltyton.interactiveanimation.scene.playback.SpatialPlacementSolver;
 import com.kltyton.interactiveanimation.scene.prop.ScenePropManager;
 import com.kltyton.interactiveanimation.scene.recovery.SafePositionResolver;
@@ -111,6 +113,7 @@ public final class AnimCueEngineSelfTest {
 
     public static void main(String[] args) {
         testJsonParsingAndBackwardCompat();
+        testFixedFramePlayerPair();
         testDynamicTargetAnchors();
         testMotionWarping();
         testInverseKinematicsAndUniversalGrabTriad();
@@ -134,6 +137,48 @@ public final class AnimCueEngineSelfTest {
         testLocalTimeScaleAndDynamicPlaybackRate();
         testHighFpsSmoothInterpolationAndZero20HzStutter();
         System.out.println("ALL_TESTS_PASSED count=" + passed);
+    }
+
+    private static void testFixedFramePlayerPair() {
+        String json = """
+                {
+                  "animations": {"pair": {"animation_length": 6.15, "timeline": {"3.0": "meet"}}},
+                  "interactive_animation:interactions": {"pair": {"participants": [
+                    {"role":"a", "type":"entity", "id":"minecraft:player",
+                     "bones":{"interactive_animation:root":{"position":[0,0,0]}}},
+                    {"role":"b", "type":"entity", "id":"minecraft:player",
+                     "bones":{"interactive_animation:root":{"position":{"0":[0,0,24],"3":[0,0,8],"6.15":[0,0,24]},
+                                                            "rotation":[0,180,0]}}}
+                  ]}}
+                }
+                """;
+        var id = new SceneId("test:pair.animation.json", "pair");
+        var scene = SceneReader.read(id.file(), new StringReader(json)).get(id);
+        assertNear(123, scene.length() * 20, 1e-6, "Pair scene duration at 20 TPS");
+        assertTrue(scene.markers().equals(List.of(new SceneDefinition.Marker(3.0, "meet"))), "Pair marker");
+        var anchor = new SceneSubject.Frame(new Vec3(10, 64, 2), 90);
+        var motion = new RoleMotion(() -> anchor);
+        var a = scene.participants().get(0).root();
+        var b = scene.participants().get(1).root();
+        assertTrue(a != null && !a.hasRotation() && b != null && b.hasRotation(), "Both players have roots");
+        var clock = new TickRateClock(TickRateClock.Mode.TICK_RATE_AWARE, 0);
+        for (int tick = 0; tick <= 123; tick++) {
+            if (tick > 0) clock.advance(20, false, false, tick * 50_000_000L);
+            double t = clock.elapsedSeconds();
+            assertTrue((t >= scene.markers().get(0).seconds()) == (tick >= 60), "Marker on tick 60");
+            assertTrue((t >= scene.length()) == (tick == 123), "Final pose on tick 123");
+            var first = motion.sample(a, t);
+            var second = motion.sample(b, t);
+            assertNear(0, first.position().distanceTo(anchor.position()), 1e-6, "Stationary role");
+            assertNear(90, first.rotation().y, 1e-6, "Omitted yaw follows frame");
+            assertNear(270, second.rotation().y, 1e-6, "Opposing yaw relative to frame");
+            double distance = 1.5 - (tick <= 60 ? tick / 60.0 : (123 - tick) / 63.0);
+            assertNear(0, second.position().distanceTo(anchor.position().add(-distance, 0, 0)), 1e-5,
+                    "Frame-relative approach and return at tick " + tick);
+        }
+        clock.reset(0.0, 0L);
+        assertTrue(clock.advance(20, false, false, 50_000_000L) == clock.elapsedSeconds(), "Reset clears drift");
+        pass("FixedFramePlayerPair");
     }
 
     private static void testJsonParsingAndBackwardCompat() {

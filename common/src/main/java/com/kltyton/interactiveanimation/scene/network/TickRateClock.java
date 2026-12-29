@@ -27,6 +27,7 @@ public final class TickRateClock {
 
     private final Mode mode;
     private double elapsedSeconds;
+    private double elapsedError;
     private double localTimeScale = 1.0;
     private float lastEffectiveRate = 1.0F;
     private long lastWallNanos = -1L;
@@ -108,7 +109,13 @@ public final class TickRateClock {
         lastWallNanos = nowNanos;
         double delta = hostDelta * safeLocalScale;
         lastEffectiveRate = (float) Math.max(0.0, Math.min(MAX_TIME_SCALE * 10.0, hostEffectiveRate * safeLocalScale));
-        elapsedSeconds += delta;
+        // Compensated summation keeps tick-aligned cues (e.g. 123 * 0.05 = 6.15) on their tick.
+        if (delta > 0.0) {
+            double corrected = delta - elapsedError;
+            double next = elapsedSeconds + corrected;
+            elapsedError = (next - elapsedSeconds) - corrected;
+            elapsedSeconds = next;
+        }
         return delta;
     }
 
@@ -133,6 +140,7 @@ public final class TickRateClock {
 
     public void reset(double newSeconds, long nowNanos) {
         this.elapsedSeconds = Math.max(0.0, newSeconds);
+        this.elapsedError = 0.0;
         this.lastWallNanos = nowNanos;
     }
 

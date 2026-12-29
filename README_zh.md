@@ -26,11 +26,14 @@
 
 ## 支持版本与加载器
 
+**[合拍 0.4.2](https://github.com/kltyton/AnimCue/releases/tag/v0.4.2)** 新增 Minecraft 1.21.11 的 Fabric 和 NeoForge 版本，修复了时间轴标记和末帧姿态可能晚一刻触发的问题，也修复了联机场景结束、玩家恢复移动时偶尔出现的轻微回退。
+
 | Minecraft 版本 | Fabric | NeoForge | Forge | 玩家动画层 |
 | --- | :---: | :---: | :---: | --- |
 | **26.3** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **26.2** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **26.1.2** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
+| **1.21.11** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **1.21.1** | 支持 | 支持 | — | PAL + PAL More Rotation（可选） |
 | **1.20.1** | 支持 | — | 支持 | PlayerAnimator + bendy-lib + PAL More Rotation（可选） |
 
@@ -137,8 +140,8 @@ repositories {
 }
 
 dependencies {
-    // 将 <loader>-<mc> 替换为实际目标，例如 neoforge-1.21.1、fabric-1.21.1、forge-1.20.1、fabric-26.2
-    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.1+hotfix5"
+    // 将 <loader>-<mc> 替换为实际目标，例如 neoforge-1.21.11、fabric-1.21.11、forge-1.20.1、fabric-26.2
+    implementation "com.kltyton:interactive_animation-<loader>-<mc>:0.4.2"
 }
 ```
 
@@ -173,8 +176,9 @@ dependencies {
 进入对应目标目录执行 Gradle Wrapper：
 
 ```bash
-cd targets/neoforge-1.21.1
-../../gradlew build
+cd targets/neoforge-1.21.11
+sh gradlew clean
+sh gradlew build verifyDistribution :common:runAnimCueSelfTest
 ```
 
 在支持 PAL 的目标上调试兼容环境时，可附加 `-PanimationCompatibility=true`。

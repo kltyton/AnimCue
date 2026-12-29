@@ -53,6 +53,23 @@ SceneSubject subject = SceneSubject.entity(boss)
 
 For custom moving origins (such as scripted vehicle trajectories), construct `new SceneSubject(level, frameSupplier, validSupplier, entity, transitionTicks, nativePlayback, play, stop)` directly.
 
+### Two players sharing a fixed origin
+
+`SceneSubject.entity(a)` follows A. Using A only as the origin does not lock A. To control both players, capture the frame once on the server and bind both players as participants. Here `id` is registered and `a` and `b` are players in the same level.
+
+```java
+var level = a.level();
+var frame = SceneSubject.Frame.of(a);
+var subject = new SceneSubject(level, () -> frame,
+        () -> a.isAlive() && b.isAlive() && a.level() == level && b.level() == level,
+        null, 0, false, () -> {}, () -> {});
+var handle = InteractiveScenes.play(subject, id,
+        Bindings.named(java.util.Map.of("a", a, "b", b)),
+        PlaybackOptions.DEFAULT.controls(true, false, false, false));
+```
+
+Give both roles an `interactive_animation:root` track and allow root motion in the layer mask. A can stay at `"position": [0, 0, 0]` while B moves relative to the same origin. The first control flag locks movement input for driven roles. Entity collision rules remain unchanged.
+
 ### GeckoLib Helpers (`GeckoSubjects`)
 
 ```java

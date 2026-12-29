@@ -4,6 +4,8 @@
 
 Welcome to the official documentation for **AnimCue** (`interactive_animation`), a multi-version, multi-loader interactive animation runtime for Minecraft.
 
+**[AnimCue 0.4.2](https://github.com/kltyton/AnimCue/releases/tag/v0.4.2)** adds Fabric and NeoForge builds for Minecraft 1.21.11. It fixes a one-tick delay in timeline markers and the final pose, and prevents a small step backward when a synchronized scene releases player movement.
+
 ## Documentation Pages
 
 1. **[Getting Started](en/Getting-Started.md)**
@@ -17,7 +19,7 @@ Welcome to the official documentation for **AnimCue** (`interactive_animation`),
 5. **[Example Projects & Reference Assets](en/Examples.md)**
    Ready-to-open Blockbench `.bbmodel` projects and exported `.animation.json` examples under `examples/` (excluded from library `.jar` artifacts), authored with **[AnimCue Studio](https://github.com/kltyton/AnimCue-Studio)**.
 6. **[Building & Multi-Version Architecture](en/Building-and-Architecture.md)**
-   Repository layout (`common/src/main`, `common/src/compat`, `targets/*`, `examples/`), building all 10 loader/version targets (`1.20.1`–`26.3`), optional compatibility properties, and licensing.
+   Repository layout (`common/src/main`, `common/src/compat`, `targets/*`, `examples/`), building all 12 loader/version targets (`1.20.1`–`26.3`), optional compatibility properties, and licensing.
 
 ## Related Repositories
 

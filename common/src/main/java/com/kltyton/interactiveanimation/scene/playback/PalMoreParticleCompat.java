@@ -27,7 +27,7 @@ public final class PalMoreParticleCompat {
      * meaning player animation particle keyframes belong to PALMore rather than KBR.
      */
     public static boolean handlesPlayer(Entity sourceEntity) {
-        return available() && sourceEntity instanceof Player;
+        return sourceEntity instanceof Player && available();
     }
 
     /**
@@ -37,8 +37,8 @@ public final class PalMoreParticleCompat {
      */
     public static boolean dispatchSceneParticle(Level level, Object sceneKey, Entity sourceEntity,
                                                 double seconds, String effect, String locator, String script) {
-        if (!available() || level == null || !level.isClientSide()
-                || !(sourceEntity instanceof Player) || effect == null || effect.isBlank()) {
+        if (level == null || !level.isClientSide() || !(sourceEntity instanceof Player)
+                || effect == null || effect.isBlank() || !available()) {
             return false;
         }
         return PalMoreClientParticleBridge.dispatch(sceneKey, sourceEntity, (float) (seconds * 20.0),
@@ -47,7 +47,7 @@ public final class PalMoreParticleCompat {
 
     /** Marks any per-scene PALMore particle controller proxy finished when a client scene ends or branches. */
     public static void onSceneClosed(Level level, Object sceneKey) {
-        if (!available() || level == null || !level.isClientSide() || sceneKey == null) {
+        if (level == null || !level.isClientSide() || sceneKey == null || !available()) {
             return;
         }
         PalMoreClientParticleBridge.onSceneClosed(sceneKey);
